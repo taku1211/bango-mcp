@@ -621,7 +621,7 @@ describe("bango_export_companies_csv", () => {
     expect(out.download_url).toContain("/csv?expires=");
     expect(out.rows).toBe(300);
     expect(out.hint).toContain("今月の社数枠に達した");
-    expect(out.hint).toContain("Starter以上なら値も入ります");
+    expect(out.hint).toContain("もう一度書き出すと値まで入ります");
   });
 
   it("returns the export id while it is still running, and resumes with only that id", async () => {
