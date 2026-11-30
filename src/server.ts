@@ -165,7 +165,7 @@ type ProfileRow = {
     source: string | null;
     jsic: { code: string; name: string } | null;
   } | null;
-  // 電話・問い合わせフォーム。API が返す形のまま渡す（Free は有無だけ、Starter 以上は値まで）。
+  // 電話・問い合わせフォーム。API が返す形のまま渡す（Free を含む全プランで値まで。2026-11-30 から）。
   contact?: {
     has_phone?: boolean;
     has_contact_form?: boolean;
@@ -845,7 +845,7 @@ export function createServer(options: ServerOptions): McpServer {
         "Choose order to sort by name, newest founding, most employees, most recently verified or corporate number (default: companies first). " +
         "When next_cursor is not null, call again with the same filters, the same order and cursor to get the next page. " +
         "Set format to csv to also receive a ready-to-save CSV (UTF-8, CRLF). " +
-        "Phone and contact form: on the Free plan only has_phone / has_contact_form are filled; Starter and above also return the number and the form URL. " +
+        "Phone, contact form and fax come with their values (number / form URL) on every plan, including Free; plans differ only in the monthly company quota. " +
         "Each company returned counts against the user's monthly company quota for list search (remaining_this_month), separately from API requests. " +
         "Ask for only as many companies as the user needs.",
       inputSchema: {
@@ -948,7 +948,7 @@ export function createServer(options: ServerOptions): McpServer {
         "Use this when the user wants more than a handful of companies or asks for a CSV / Excel file. Count first with bango_count_companies and agree on max_rows. " +
         "Each newly delivered company uses the monthly company quota once per month; companies already delivered this month are free. If the quota runs out midway, the CSV contains what fit. " +
         "The export runs in the background: if status is still running, call again with only export_id. " +
-        "On the Free plan the CSV has phone / contact form as あり/なし only; Starter and above include the number and the form URL.",
+        "The CSV includes the phone number and the contact form URL on every plan, including Free; plans differ only in the monthly company quota.",
       inputSchema: {
         ...FILTER_INPUT,
         ...ORDER_INPUT,
@@ -1015,7 +1015,7 @@ export function createServer(options: ServerOptions): McpServer {
               ? "download_url をそのままユーザーに渡してください（24時間有効。開くとCSVが保存されます。Excelでも文字化けしません）。"
               : `ダウンロードリンクを作れなかったので、${LISTS_URL} の画面から同じ条件で書き出すよう案内してください。`) +
             (stoppedByQuota ? " 今月の社数枠に達したため、入った分までのCSVです。" : "") +
-            (job.contact_detail_included ? "" : ` Freeプランなので電話番号・フォームは「あり/なし」だけです。Starter以上なら値も入ります（${PRICING_URL}）。`),
+            (job.contact_detail_included ? "" : " この書き出しは電話番号・フォームが「あり/なし」だけになっています。同じ条件でもう一度書き出すと値まで入ります。"),
           source_notice: LIST_SOURCE_NOTICE,
         });
       }),
