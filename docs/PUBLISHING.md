@@ -18,7 +18,7 @@ npm login            # npm の bango-mcp を持っているアカウント
 npm publish          # prepublishOnly で typecheck・test・build が走る
 ```
 
-公開後、`npx -y bango-mcp --version` が `package.json` の version（いまは `0.3.0`）を返せばOKです。
+公開後、`npx -y bango-mcp --version` が `package.json` の version（いまは `0.3.1`）を返せばOKです。
 
 ## 3. 公式 MCP Registry に登録
 
@@ -42,6 +42,10 @@ mcp-publisher publish          # server.json を登録
 ## 5. バージョンを上げるとき
 
 `src/version.ts`・`package.json`・`server.json`（2か所）の version をそろえて上げてから、2〜3 を繰り返します。
+
+## 0.3.1（並び順の既定値の修正）
+
+bango_list_companies を order なしで呼ぶと、説明では「会社を先に（companies_first）」なのに API の既定（法人番号順）で返り、先頭に自治体などが出ていました。order なしのときも companies_first を送るように直しました。リモート版は main からの再デプロイで直ります。npm 版の利用者向けに 0.3.1 を公開します（手順は 0.3.0 と同じ）。
 
 ## 0.3.0（絞り込みと並び順の追加）
 
