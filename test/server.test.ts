@@ -484,7 +484,8 @@ describe("list filters and order", () => {
     const q = calls[0].url.searchParams;
     expect(q.get("has_insured_employees")).toBe("false");
     expect(q.get("established_known")).toBe("false");
-    expect(q.has("order")).toBe(false);
+    // 並び順を指定しないときも、説明どおり会社を先に並べる（APIの既定は法人番号順なので明示して送る）
+    expect(q.get("order")).toBe("companies_first");
   });
 
   it("keeps the order when exporting a CSV", async () => {

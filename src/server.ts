@@ -868,7 +868,7 @@ export function createServer(options: ServerOptions): McpServer {
         const { params } = resolved;
         const query = { ...resolved.query, order: order ?? "companies_first" };
 
-        const res = await client.get<ProfileRow[]>("/companies/profiles", { ...params, order, limit: limit ?? 20, cursor });
+        const res = await client.get<ProfileRow[]>("/companies/profiles", { ...params, order: query.order, limit: limit ?? 20, cursor });
 
         const companies = res.data.map(toCompanyRow);
         const quota = res.meta?.quota?.profile_rows;
