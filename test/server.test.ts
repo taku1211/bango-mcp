@@ -341,7 +341,10 @@ describe("bango_list_companies", () => {
   });
 
   it("passes contact fields through as returned (Free gets presence only)", async () => {
-    const contact = { has_phone: true, has_contact_form: false, phone: null, form_url: null, source: null };
+    const contact = {
+      has_phone: true, has_contact_form: false, phone: null, form_url: null, source: null,
+      provenance: { phone: null, fax: null, form: null },
+    };
     const client = await connect(() => ({ status: 200, body: listBody([profile("1000000000002", { contact })], null, 10) }));
 
     const result = await client.callTool({ name: "bango_list_companies", arguments: { prefecture: "27" } });
@@ -623,6 +626,26 @@ describe("bango_export_companies_csv", () => {
     expect(out.rows).toBe(300);
     expect(out.hint).toContain("今月の社数枠に達した");
     expect(out.hint).toContain("もう一度書き出すと値まで入ります");
+  });
+
+  it("adds the per-field provenance columns to the link only when asked", async () => {
+    const client = await connect((_url, init) =>
+      init.method === "POST"
+        ? { status: 202, body: env("company_profile_export", job("pending")) }
+        : { status: 200, body: env("company_profile_export", job("succeeded")) },
+    );
+    const plain = await client.callTool({ name: "bango_export_companies_csv", arguments: { prefecture: "大阪府", max_rows: 10 } });
+    const withProv = await client.callTool({
+      name: "bango_export_companies_csv",
+      arguments: { prefecture: "大阪府", max_rows: 10, include_contact_provenance: true },
+    });
+    const a = new URL((plain.structuredContent as any).download_url);
+    const b = new URL((withProv.structuredContent as any).download_url);
+    expect(a.searchParams.has("contact_provenance")).toBe(false);
+    expect(b.searchParams.get("contact_provenance")).toBe("1");
+    expect(b.searchParams.get("signature")).toBe("x");
+    expect(b.searchParams.get("expires")).toBe("1");
+    expect((withProv.structuredContent as any).contact_provenance_columns).toBe(true);
   });
 
   it("returns the export id while it is still running, and resumes with only that id", async () => {

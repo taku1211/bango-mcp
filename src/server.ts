@@ -173,11 +173,21 @@ type ProfileRow = {
     form_url?: string | null;
     has_fax?: boolean;
     fax?: { number?: string } | null;
+    // 互換用の共通の出典・観測日。各項目の来歴は保証しない（項目ごとの来歴は provenance）。
     source?: string | null;
+    observed_at?: string | null;
+    // 電話・FAX・フォームごとの出典・観測日・掲載ページ（2026-12-03 から）。値を返さない項目は null。
+    provenance?: {
+      phone?: ContactFieldProvenance | null;
+      fax?: ContactFieldProvenance | null;
+      form?: ContactFieldProvenance | null;
+    };
   } | null;
   established?: { year_month: string | null } | null;
   insured_employees?: { count: number | null; band: string | null; source: string | null } | null;
 };
+
+type ContactFieldProvenance = { source: string | null; observed_at: string | null; source_url: string | null };
 
 type CompanyRow = ReturnType<typeof toCompanyRow>;
 
@@ -249,6 +259,14 @@ function toCsv(rows: CompanyRow[]): string {
 
 // ---------------------------------------------------------------------------
 // helpers
+
+// 署名付きのダウンロードリンクに、項目ごとの来歴の6列を足す指定を付ける（署名の対象外の引数）。
+function withContactProvenance(url: string | null, include: boolean): string | null {
+  if (url === null || !include) return url;
+  const u = new URL(url);
+  u.searchParams.set("contact_provenance", "1");
+  return u.toString();
+}
 
 function ok(structured: Record<string, unknown>): CallToolResult {
   return {
@@ -948,12 +966,17 @@ export function createServer(options: ServerOptions): McpServer {
         "Use this when the user wants more than a handful of companies or asks for a CSV / Excel file. Count first with bango_count_companies and agree on max_rows. " +
         "Each newly delivered company uses the monthly company quota once per month; companies already delivered this month are free. If the quota runs out midway, the CSV contains what fit. " +
         "The export runs in the background: if status is still running, call again with only export_id. " +
-        "The CSV includes the phone number and the contact form URL on every plan, including Free; plans differ only in the monthly company quota.",
+        "The CSV includes the phone number and the contact form URL on every plan, including Free; plans differ only in the monthly company quota. " +
+        "Set include_contact_provenance to true to add six columns at the end (source and observed date of the phone, fax and contact form, each kept separately); the default columns do not change.",
       inputSchema: {
         ...FILTER_INPUT,
         ...ORDER_INPUT,
         max_rows: z.number().int().min(1).max(100000).optional().describe("書き出す最大社数（1〜100000）。新しく始めるときは必須"),
         export_id: z.string().uuid().optional().describe("前回の export_id。処理中だった書き出しの結果を取りに来るときは、これだけを渡す"),
+        include_contact_provenance: z
+          .boolean()
+          .optional()
+          .describe("true なら、CSV の末尾に電話・FAX・フォームそれぞれの出典と観測日の6列を足す（既定の列は変わらない）"),
       },
       annotations: {
         title: "エリア・業種の会社リストをCSVで書き出す",
@@ -963,7 +986,7 @@ export function createServer(options: ServerOptions): McpServer {
         openWorldHint: true,
       },
     },
-    async ({ export_id, max_rows, order, ...filters }) =>
+    async ({ export_id, max_rows, order, include_contact_provenance, ...filters }) =>
       guard(async () => {
         let id = export_id;
         if (!id) {
@@ -1006,7 +1029,8 @@ export function createServer(options: ServerOptions): McpServer {
           export_id: id,
           status: "succeeded",
           rows: job.row_count,
-          download_url: job.download_url,
+          download_url: withContactProvenance(job.download_url, include_contact_provenance === true),
+          contact_provenance_columns: include_contact_provenance === true,
           download_expires_in_hours: job.download_url ? 24 : null,
           contact_detail_included: job.contact_detail_included,
           stopped_by_quota: stoppedByQuota,

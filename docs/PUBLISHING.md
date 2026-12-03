@@ -18,7 +18,7 @@ npm login            # npm の bango-mcp を持っているアカウント
 npm publish          # prepublishOnly で typecheck・test・build が走る
 ```
 
-公開後、`npx -y bango-mcp --version` が `package.json` の version（いまは `0.3.1`）を返せばOKです。
+公開後、`npx -y bango-mcp --version` が `package.json` の version（いまは `0.4.0`）を返せばOKです。
 
 ## 3. 公式 MCP Registry に登録
 
@@ -42,6 +42,10 @@ mcp-publisher publish          # server.json を登録
 ## 5. バージョンを上げるとき
 
 `src/version.ts`・`package.json`・`server.json`（2か所）の version をそろえて上げてから、2〜3 を繰り返します。
+
+## 0.4.0（連絡先の項目ごとの来歴）
+
+API が `contact.provenance`（電話・FAX・フォームそれぞれの出典・観測日・掲載ページ）を返すようになりました（houjin-search#852）。リスト系ツールの通常の応答は API の contact をそのまま渡すので、常に provenance が入ります。bango_export_companies_csv に `include_contact_provenance` を足し、true のときはダウンロードリンクに `contact_provenance=1` を付けて、CSV の末尾に6列を足します。**houjin-search#852 が本番に出てから公開します。** 手順は 0.3.0 と同じです。
 
 ## 0.3.1（並び順の既定値の修正）
 
