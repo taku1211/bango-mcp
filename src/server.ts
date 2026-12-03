@@ -338,7 +338,32 @@ export type ServerOptions = {
   batchWaitMs?: number;
   /** 名寄せジョブのポーリング間隔（ms） */
   batchPollMs?: number;
+  /**
+   * CSV の書き出しで来歴の6列を頼んだかどうかを export_id ごとに覚える入れ物。
+   * リモートは要求ごとにサーバーを作るので、プロセス全体で1つを渡す。渡さなければこのサーバーの中だけで覚える。
+   */
+  exportProvenance?: ExportProvenanceStore;
 };
+
+const EXPORT_PROVENANCE_LIMIT = 5_000;
+
+// export_id → 来歴の6列を付けるか。古いものから捨てる（覚えきれなくても、poll_arguments で引き継げる）。
+export class ExportProvenanceStore {
+  private readonly entries = new Map<string, boolean>();
+  constructor(private readonly limit = EXPORT_PROVENANCE_LIMIT) {}
+  get(id: string): boolean | undefined {
+    return this.entries.get(id);
+  }
+  set(id: string, include: boolean): void {
+    this.entries.delete(id);
+    this.entries.set(id, include);
+    while (this.entries.size > this.limit) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+  }
+}
 
 
 // 範囲検索・件数・CSV書き出しで共通の絞り込み入力。
@@ -492,6 +517,9 @@ export function createServer(options: ServerOptions): McpServer {
   const { client } = options;
   const batchWaitMs = options.batchWaitMs ?? 45_000;
   const batchPollMs = options.batchPollMs ?? 1_500;
+  // CSV の書き出しで来歴の6列を頼んだかどうか（export_id ごと）。再取得で export_id だけが渡されても引き継ぐ。
+  // 再起動などで覚えていなくても困らないよう、処理中の応答の poll_arguments にも入れて返す。
+  const exportProvenance = options.exportProvenance ?? new ExportProvenanceStore();
 
   const server = new McpServer(
     { name: "bango-mcp", title: "Bango API（法人番号・インボイス・会社リスト）", version: VERSION },
@@ -965,18 +993,19 @@ export function createServer(options: ServerOptions): McpServer {
         "Export a company list (same filters as bango_list_companies) as a CSV file and return a download link valid for 24 hours, instead of putting rows in the chat. " +
         "Use this when the user wants more than a handful of companies or asks for a CSV / Excel file. Count first with bango_count_companies and agree on max_rows. " +
         "Each newly delivered company uses the monthly company quota once per month; companies already delivered this month are free. If the quota runs out midway, the CSV contains what fit. " +
-        "The export runs in the background: if status is still running, call again with only export_id. " +
+        "The export runs in the background: if status is still running, call again with exactly the poll_arguments it returns (export_id, plus include_contact_provenance when it was requested); do not resend the filters. " +
         "The CSV includes the phone number and the contact form URL on every plan, including Free; plans differ only in the monthly company quota. " +
-        "Set include_contact_provenance to true to add six columns at the end (source and observed date of the phone, fax and contact form, each kept separately); the default columns do not change.",
+        "Set include_contact_provenance to true to add six columns at the end (source and observed date of the phone, fax and contact form, each kept separately); the default columns do not change. " +
+        "When you call again with only export_id, the value given when the export was started is kept.",
       inputSchema: {
         ...FILTER_INPUT,
         ...ORDER_INPUT,
         max_rows: z.number().int().min(1).max(100000).optional().describe("書き出す最大社数（1〜100000）。新しく始めるときは必須"),
-        export_id: z.string().uuid().optional().describe("前回の export_id。処理中だった書き出しの結果を取りに来るときは、これだけを渡す"),
+        export_id: z.string().uuid().optional().describe("前回の export_id。処理中だった書き出しの結果を取りに来るときは、応答の poll_arguments をそのまま渡す（条件は送り直さない）"),
         include_contact_provenance: z
           .boolean()
           .optional()
-          .describe("true なら、CSV の末尾に電話・FAX・フォームそれぞれの出典と観測日の6列を足す（既定の列は変わらない）"),
+          .describe("true なら、CSV の末尾に電話・FAX・フォームそれぞれの出典と観測日の6列を足す（既定の列は変わらない）。export_id だけで取りに来たときは、書き出しを始めたときの指定を引き継ぐ"),
       },
       annotations: {
         title: "エリア・業種の会社リストをCSVで書き出す",
@@ -1001,6 +1030,9 @@ export function createServer(options: ServerOptions): McpServer {
           const started = await client.post<ProfileExport>("/companies/profiles/exports", { filters: body, max_rows });
           id = started.data.id;
         }
+        // 明示された指定を優先し、なければ書き出しを始めたときの指定を引き継ぐ。
+        const includeProvenance = include_contact_provenance ?? exportProvenance.get(id) ?? false;
+        exportProvenance.set(id, includeProvenance);
 
         const deadline = Date.now() + batchWaitMs;
         let job: ProfileExport;
@@ -1012,7 +1044,9 @@ export function createServer(options: ServerOptions): McpServer {
               export_id: id,
               status: job.status,
               rows_so_far: job.row_count,
-              hint: "まだ作成中です。少し待ってから、同じ export_id だけを渡してこのツールをもう一度呼んでください（条件を送り直さないでください）。",
+              contact_provenance_columns: includeProvenance,
+              poll_arguments: includeProvenance ? { export_id: id, include_contact_provenance: true } : { export_id: id },
+              hint: "まだ作成中です。少し待ってから、poll_arguments をそのまま渡してこのツールをもう一度呼んでください（条件を送り直さないでください）。",
             });
           }
           await sleep(batchPollMs);
@@ -1029,8 +1063,8 @@ export function createServer(options: ServerOptions): McpServer {
           export_id: id,
           status: "succeeded",
           rows: job.row_count,
-          download_url: withContactProvenance(job.download_url, include_contact_provenance === true),
-          contact_provenance_columns: include_contact_provenance === true,
+          download_url: withContactProvenance(job.download_url, includeProvenance),
+          contact_provenance_columns: includeProvenance,
           download_expires_in_hours: job.download_url ? 24 : null,
           contact_detail_included: job.contact_detail_included,
           stopped_by_quota: stoppedByQuota,

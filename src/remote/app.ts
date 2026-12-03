@@ -6,7 +6,7 @@ import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { cors } from "hono/cors";
 
 import { BangoClient, DEFAULT_BASE_URL } from "../client.js";
-import { createServer } from "../server.js";
+import { createServer, ExportProvenanceStore } from "../server.js";
 import { VERSION } from "../version.js";
 import { type AccountGateway, LoginError } from "./account.js";
 import { errorPage, landingPage, loginPage } from "./pages.js";
@@ -53,6 +53,8 @@ export function createRemoteApp(options: RemoteAppOptions): Hono {
   const accessTtl = options.accessTokenTtlSeconds ?? 60 * 60;
   const refreshTtl = options.refreshTokenTtlSeconds ?? 90 * 24 * 60 * 60;
   const usedCodes = new Map<string, number>();
+  // 要求ごとにサーバーを作るので、CSV の来歴の指定はプロセス全体で覚える（export_id は利用者ごとの UUID）。
+  const exportProvenance = new ExportProvenanceStore();
   const loginLimiter = new FixedWindowLimiter(10, 10 * 60 * 1000);
   const registerLimiter = new FixedWindowLimiter(30, 10 * 60 * 1000);
   const secureCookie = base.startsWith("https://");
@@ -341,7 +343,7 @@ export function createRemoteApp(options: RemoteAppOptions): Hono {
       invalidKeyHint:
         "コネクタ用のAPIキーが削除されたか無効になっています。AIアシスタントの設定でBango APIコネクタを一度切断し、もう一度接続（ログイン）してください。",
     });
-    const server = createServer({ client, batchWaitMs: options.batchWaitMs, batchPollMs: options.batchPollMs });
+    const server = createServer({ client, batchWaitMs: options.batchWaitMs, batchPollMs: options.batchPollMs, exportProvenance });
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
     try {

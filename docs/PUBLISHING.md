@@ -45,7 +45,7 @@ mcp-publisher publish          # server.json を登録
 
 ## 0.4.0（連絡先の項目ごとの来歴）
 
-API が `contact.provenance`（電話・FAX・フォームそれぞれの出典・観測日・掲載ページ）を返すようになりました（houjin-search#852）。リスト系ツールの通常の応答は API の contact をそのまま渡すので、常に provenance が入ります。bango_export_companies_csv に `include_contact_provenance` を足し、true のときはダウンロードリンクに `contact_provenance=1` を付けて、CSV の末尾に6列を足します。**houjin-search#852 が本番に出てから公開します。** 手順は 0.3.0 と同じです。
+API が `contact.provenance`（電話・FAX・フォームそれぞれの出典・観測日・掲載ページ）を返すようになりました（houjin-search#852）。リスト系ツールの通常の応答は API の contact をそのまま渡すので、常に provenance が入ります。bango_export_companies_csv に `include_contact_provenance` を足し、true のときはダウンロードリンクに `contact_provenance=1` を付けて、CSV の末尾に6列を足します。書き出しが作成中のまま返ったときは、応答の `poll_arguments`（export_id と、頼んだときは include_contact_provenance）で取りに来ます。export_id だけで来ても、始めたときの指定を引き継ぎます（同じプロセスの中で覚える。リモートは要求ごとにサーバーを作るので、プロセス全体で1つの入れ物を使う）。**houjin-search#852 が本番に出てから公開します。** 手順は 0.3.0 と同じです。
 
 ## 0.3.1（並び順の既定値の修正）
 

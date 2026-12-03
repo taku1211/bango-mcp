@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { BangoClient } from "../src/client.js";
 import { parseDate, parseIdentifier, parseRegistrationNumber } from "../src/normalize.js";
 import { toPrefectureCode } from "../src/prefectures.js";
-import { createServer } from "../src/server.js";
+import { createServer, ExportProvenanceStore } from "../src/server.js";
 
 type Route = (url: URL, init: RequestInit) => { status: number; body: unknown };
 
@@ -18,10 +18,13 @@ function fakeFetch(route: Route, calls: Array<{ url: URL; init: RequestInit }> =
   }) as typeof fetch;
 }
 
-async function connect(route: Route, opts: { apiKey?: string | null; calls?: Array<{ url: URL; init: RequestInit }> } = {}) {
+async function connect(
+  route: Route,
+  opts: { apiKey?: string | null; calls?: Array<{ url: URL; init: RequestInit }>; exportProvenance?: ExportProvenanceStore } = {},
+) {
   const apiKey = opts.apiKey === null ? undefined : (opts.apiKey ?? "test-key");
   const bango = new BangoClient({ apiKey, fetchImpl: fakeFetch(route, opts.calls) });
-  const server = createServer({ client: bango, batchPollMs: 1, batchWaitMs: 50 });
+  const server = createServer({ client: bango, batchPollMs: 1, batchWaitMs: 50, exportProvenance: opts.exportProvenance });
   const [a, b] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "0.0.0" });
   await Promise.all([server.connect(a), client.connect(b)]);
@@ -669,6 +672,86 @@ describe("bango_export_companies_csv", () => {
     });
     expect((second.structuredContent as Record<string, any>).status).toBe("succeeded");
     expect(calls.every((c) => c.init.method === "GET")).toBe(true);
+  });
+
+  describe("keeps include_contact_provenance across a running export", () => {
+    const ID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const startRunning = (store: ExportProvenanceStore) =>
+      connect(
+        (_url, init) =>
+          init.method === "POST"
+            ? { status: 202, body: env("company_profile_export", job("pending")) }
+            : { status: 200, body: env("company_profile_export", job("running")) },
+        { exportProvenance: store },
+      );
+    const finished = (store: ExportProvenanceStore) =>
+      connect(() => ({ status: 200, body: env("company_profile_export", job("succeeded")) }), { exportProvenance: store });
+    const provenanceOf = (result: Awaited<ReturnType<Awaited<ReturnType<typeof connect>>["callTool"]>>) => {
+      const out = result.structuredContent as Record<string, any>;
+      return { flag: out.contact_provenance_columns, param: new URL(out.download_url).searchParams.get("contact_provenance") };
+    };
+
+    it("asked on the first call, resumed with only export_id: the six columns stay", async () => {
+      const store = new ExportProvenanceStore();
+      const first = await (await startRunning(store)).callTool({
+        name: "bango_export_companies_csv",
+        arguments: { prefecture: "大阪府", max_rows: 100000, include_contact_provenance: true },
+      });
+      const running = first.structuredContent as Record<string, any>;
+      expect(running.status).toBe("running");
+      expect(running.contact_provenance_columns).toBe(true);
+      expect(running.poll_arguments).toEqual({ export_id: ID, include_contact_provenance: true });
+
+      const second = await (await finished(store)).callTool({ name: "bango_export_companies_csv", arguments: { export_id: ID } });
+      expect(provenanceOf(second)).toEqual({ flag: true, param: "1" });
+    });
+
+    it("resumed after a restart with the returned poll_arguments: the six columns stay", async () => {
+      const first = await (await startRunning(new ExportProvenanceStore())).callTool({
+        name: "bango_export_companies_csv",
+        arguments: { prefecture: "大阪府", max_rows: 100000, include_contact_provenance: true },
+      });
+      const poll = (first.structuredContent as Record<string, any>).poll_arguments;
+      const second = await (await finished(new ExportProvenanceStore())).callTool({ name: "bango_export_companies_csv", arguments: poll });
+      expect(provenanceOf(second)).toEqual({ flag: true, param: "1" });
+    });
+
+    it("not asked on the first call, resumed with only export_id: no extra columns (as before)", async () => {
+      const store = new ExportProvenanceStore();
+      const first = await (await startRunning(store)).callTool({
+        name: "bango_export_companies_csv",
+        arguments: { prefecture: "大阪府", max_rows: 100000 },
+      });
+      const running = first.structuredContent as Record<string, any>;
+      expect(running.contact_provenance_columns).toBe(false);
+      expect(running.poll_arguments).toEqual({ export_id: ID });
+
+      const second = await (await finished(store)).callTool({ name: "bango_export_companies_csv", arguments: { export_id: ID } });
+      expect(provenanceOf(second)).toEqual({ flag: false, param: null });
+    });
+
+    it("an explicit value on the resume call wins", async () => {
+      const store = new ExportProvenanceStore();
+      await (await startRunning(store)).callTool({
+        name: "bango_export_companies_csv",
+        arguments: { prefecture: "大阪府", max_rows: 100000, include_contact_provenance: true },
+      });
+      const off = await (await finished(store)).callTool({
+        name: "bango_export_companies_csv",
+        arguments: { export_id: ID, include_contact_provenance: false },
+      });
+      expect(provenanceOf(off)).toEqual({ flag: false, param: null });
+    });
+
+    it("forgets the oldest export ids beyond the limit", () => {
+      const store = new ExportProvenanceStore(2);
+      store.set("a", true);
+      store.set("b", true);
+      store.set("c", true);
+      expect(store.get("a")).toBeUndefined();
+      expect(store.get("b")).toBe(true);
+      expect(store.get("c")).toBe(true);
+    });
   });
 
   it("explains a quota failure and requires max_rows for a new export", async () => {
