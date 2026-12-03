@@ -376,7 +376,7 @@ describe("bango_list_companies", () => {
     };
     const extra = {
       contact,
-      established: { year_month: "2018-04" },
+      established: { year_month: "2018-04", basis: "corporate_number_assignment", estimated: true },
       insured_employees: { count: 12, band: "10-19", source: "gbizinfo" },
     };
     const client = await connect(() => ({ status: 200, body: listBody([profile("1000000000004", extra)], null, 5) }));
@@ -388,10 +388,33 @@ describe("bango_list_companies", () => {
     expect(header.slice(16)).toEqual([
       "電話番号あり", "問い合わせフォームあり", "電話番号", "問い合わせフォームURL", "FAX番号あり", "FAX番号", "連絡先の出典",
       "設立年月(推定)", "被保険者数(厚生年金)", "被保険者数の規模帯", "被保険者数の出典",
+      "設立年月の根拠",
     ]);
     expect(row.slice(16)).toEqual([
       "あり", "あり", "0661234567", "https://example.co.jp/contact", "あり", "0661234568", "company_site",
       "2018-04", "12", "10-19", "gbizinfo",
+      "法人番号の指定日から推定",
+    ]);
+  });
+
+  // 設立年月は登記の設立日か指定日からの推定か（2026-12-03 総点検 P1）。古い API（estimated なし）では根拠から決める。
+  it("marks an estimated founding month as an estimate", async () => {
+    const rows = [
+      profile("1000000000005", { established: { year_month: "2019-07", basis: "corporate_number_assignment", estimated: true } }),
+      profile("1000000000006", { established: { year_month: "1975-03", basis: "gbizinfo", estimated: false } }),
+      profile("1000000000007", { established: { year_month: "2020-01", basis: "corporate_number_assignment" } }),
+      profile("1000000000008", { established: { year_month: null, basis: null, estimated: null } }),
+    ];
+    const client = await connect(() => ({ status: 200, body: listBody(rows, null, 5) }));
+
+    const result = await client.callTool({ name: "bango_list_companies", arguments: { prefecture: "大阪府" } });
+
+    const companies = (result.structuredContent as Record<string, any>).companies as Array<Record<string, unknown>>;
+    expect(companies.map((c) => [c.established_year_month, c.established_basis, c.established_estimated])).toEqual([
+      ["2019-07", "corporate_number_assignment", true],
+      ["1975-03", "gbizinfo", false],
+      ["2020-01", "corporate_number_assignment", true],
+      [null, null, null],
     ]);
   });
 
@@ -646,6 +669,9 @@ describe("bango_export_companies_csv", () => {
     const b = new URL((withProv.structuredContent as any).download_url);
     expect(a.searchParams.has("contact_provenance")).toBe(false);
     expect(b.searchParams.get("contact_provenance")).toBe("1");
+    // 設立年月の根拠の列は、いつも最後に足す。
+    expect(a.searchParams.get("established_basis")).toBe("1");
+    expect(b.searchParams.get("established_basis")).toBe("1");
     expect(b.searchParams.get("signature")).toBe("x");
     expect(b.searchParams.get("expires")).toBe("1");
     expect((withProv.structuredContent as any).contact_provenance_columns).toBe(true);

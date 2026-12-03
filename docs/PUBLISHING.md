@@ -18,7 +18,7 @@ npm login            # npm の bango-mcp を持っているアカウント
 npm publish          # prepublishOnly で typecheck・test・build が走る
 ```
 
-公開後、`npx -y bango-mcp --version` が `package.json` の version（いまは `0.4.0`）を返せばOKです。
+公開後、`npx -y bango-mcp --version` が `package.json` の version（いまは `0.5.0`）を返せばOKです。
 
 ## 3. 公式 MCP Registry に登録
 
@@ -42,6 +42,12 @@ mcp-publisher publish          # server.json を登録
 ## 5. バージョンを上げるとき
 
 `src/version.ts`・`package.json`・`server.json`（2か所）の version をそろえて上げてから、2〜3 を繰り返します。
+
+## 0.5.0（設立年月の推定の明示）
+
+API の設立年月の定義を統一し（houjin-search#855、総点検 P1）、`established.basis` と `established.estimated` を返すようになったのに合わせました。リスト系ツールの応答に `established_basis`・`established_estimated` を足し（古い API で estimated が無いときは basis から決める）、チャット用の CSV と bango_export_companies_csv のダウンロードリンクの最後に「設立年月の根拠」列を足します（リンクに `established_basis=1`。既定の列の並びは変わらない）。絞り込みの説明は、2015年10月より前も登記の設立日が分かる会社なら絞れること、上限だけなら下限は付かないこと、「設立年月が分からない」は「2015年より前の設立」と同じではないことに直しました。
+
+**houjin-search#855 が本番に出て（索引の作成・デプロイ・確認が済んで）から main にマージし、npm に公開します。** リモート版は main から自動で再デプロイされるため、先にマージすると説明と API の動きが食い違います。手順は 0.3.0 と同じです。
 
 ## 0.4.0（連絡先の項目ごとの来歴）
 

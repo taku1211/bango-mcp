@@ -183,8 +183,23 @@ type ProfileRow = {
       form?: ContactFieldProvenance | null;
     };
   } | null;
-  established?: { year_month: string | null } | null;
+  // basis: gbizinfo / website（登記の設立日）か corporate_number_assignment（法人番号の指定日からの推定）。
+  // estimated は推定なら true（2026-12-03 総点検 P1 から。古い API では無い）。
+  established?: { year_month: string | null; basis?: string | null; estimated?: boolean | null } | null;
   insured_employees?: { count: number | null; band: string | null; source: string | null } | null;
+};
+
+// 古い API（estimated を返さない版）でも、根拠から推定かどうかを決める。
+function estimatedFromBasis(basis: string | null | undefined): boolean | null {
+  if (basis === undefined || basis === null) return null;
+  return basis === "corporate_number_assignment";
+}
+
+// API の CSV の「設立年月の根拠」列と同じ文言。
+const ESTABLISHED_BASIS_LABEL: Record<string, string> = {
+  gbizinfo: "登記の設立日(gBizINFO)",
+  website: "登記の設立日(公式サイト)",
+  corporate_number_assignment: "法人番号の指定日から推定",
 };
 
 type ContactFieldProvenance = { source: string | null; observed_at: string | null; source_url: string | null };
@@ -213,18 +228,26 @@ function toCompanyRow(p: ProfileRow) {
         }
       : null,
     ...(p.contact !== undefined ? { contact: p.contact } : {}),
-    ...(p.established ? { established_year_month: p.established.year_month } : {}),
+    ...(p.established
+      ? {
+          established_year_month: p.established.year_month,
+          established_basis: p.established.basis ?? null,
+          established_estimated: p.established.estimated ?? estimatedFromBasis(p.established.basis),
+        }
+      : {}),
     ...(p.insured_employees ? { insured_employees: p.insured_employees } : {}),
   };
 }
 
-// 列の並び・見出しは API の範囲検索CSV（houjin-search apps/api/src/company-profiles/csv.ts）と同じにする。
+// 列の並び・見出しは API の範囲検索CSV（houjin-search apps/api/src/company-profiles/csv.ts）の
+// established_basis=1 のときと同じにする（最後の「設立年月の根拠」で、登記の設立日か指定日からの推定かを区別する）。
 const CSV_HEADER = [
   "法人番号", "法人名", "都道府県", "市区町村", "番地", "郵便番号",
   "公式サイトURL", "URLの確認状態", "URLの出典", "URLの観測日",
   "業種(大分類)", "業種(細分類)", "日本標準産業分類コード", "日本標準産業分類名", "業種の根拠", "業種の出典",
   "電話番号あり", "問い合わせフォームあり", "電話番号", "問い合わせフォームURL", "FAX番号あり", "FAX番号", "連絡先の出典",
   "設立年月(推定)", "被保険者数(厚生年金)", "被保険者数の規模帯", "被保険者数の出典",
+  "設立年月の根拠",
 ];
 
 function csvCell(raw: string | null | undefined): string {
@@ -249,6 +272,7 @@ function toCsv(rows: CompanyRow[]): string {
         r.industry?.major, r.industry?.minor, r.industry?.jsic_code, r.industry?.jsic_name, r.industry?.basis, r.industry?.source,
         yesNo(c?.has_phone), yesNo(c?.has_contact_form), c?.phone?.number, c?.form_url, yesNo(c?.has_fax), c?.fax?.number, c?.source,
         r.established_year_month, e?.count == null ? null : String(e.count), e?.band, e?.source,
+        r.established_basis ? (ESTABLISHED_BASIS_LABEL[r.established_basis] ?? r.established_basis) : null,
       ]
         .map(csvCell)
         .join(","),
@@ -260,11 +284,14 @@ function toCsv(rows: CompanyRow[]): string {
 // ---------------------------------------------------------------------------
 // helpers
 
-// 署名付きのダウンロードリンクに、項目ごとの来歴の6列を足す指定を付ける（署名の対象外の引数）。
-function withContactProvenance(url: string | null, include: boolean): string | null {
-  if (url === null || !include) return url;
+// 署名付きのダウンロードリンクに、足す列の指定を付ける（どちらも署名の対象外の引数）。
+// 「設立年月の根拠」列（登記の設立日か指定日からの推定か）はいつも足す。最後の列なので既定の列の並びは変わらない。
+// 項目ごとの来歴の6列は include のときだけ（API では来歴の6列の後ろに根拠の列が来る）。
+function withExtraColumns(url: string | null, includeProvenance: boolean): string | null {
+  if (url === null) return url;
   const u = new URL(url);
-  u.searchParams.set("contact_provenance", "1");
+  if (includeProvenance) u.searchParams.set("contact_provenance", "1");
+  u.searchParams.set("established_basis", "1");
   return u.toString();
 }
 
@@ -392,16 +419,23 @@ const FILTER_INPUT = {
     .string()
     .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
     .optional()
-    .describe("この年月以降に設立された会社だけ（YYYY-MM）。例: 3年以内なら3年前の年月"),
+    .describe(
+      "この年月以降に設立された会社だけ（YYYY-MM、1868-01 から）。例: 3年以内なら3年前の年月。" +
+        "設立年月は登記の設立日、無ければ法人番号の指定日からの推定（2015-10-06 以降に指定された株式会社・合名・合資・合同会社などだけ。推定は実際の設立月と同じ月が約86%、翌月が約13%）。" +
+        "2015年10月より前は登記の設立日が分かる会社だけが当たり、網羅性は低い",
+    ),
   established_to: z
     .string()
     .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
     .optional()
-    .describe("この年月までに設立された会社だけ（YYYY-MM）"),
+    .describe("この年月までに設立された会社だけ（YYYY-MM）。上限だけを指定しても下限は付かない。設立年月の分からない会社は当たらない（established_known=false で別に絞る）"),
   established_known: z
     .boolean()
     .optional()
-    .describe("false で設立年月が分からない会社だけ。ほぼ2015年10月（法人番号の制度開始）より前に設立された会社"),
+    .describe(
+      "true で設立年月が分かる会社だけ、false で分からない会社だけ。分からないのは、登記の設立日が無く、2015年10月より前に法人番号が指定された会社や、" +
+        "外国会社・登記のない団体・特例有限会社・国や自治体など（「2015年より前の設立」と同じではない）",
+    ),
   web_verified_from: z.iso.date().optional().describe("公式サイト・連絡先をこの日以降に確認した会社だけ（YYYY-MM-DD）"),
 };
 
@@ -889,7 +923,9 @@ export function createServer(options: ServerOptions): McpServer {
         "city accepts a designated city name (大阪市, 横浜市, 東京23区 ...) which covers all its wards, or a 5-digit local government code for any other city. " +
         "Filter by contact data (has_website / has_phone / has_contact_form / has_fax: true = has it, false = lacks it), employee count, founding month and last-verified date. " +
         "Choose order to sort by name, newest founding, most employees, most recently verified or corporate number (default: companies first). " +
+        "established_year_month is either the registered founding date or an estimate from the date the corporate number was assigned; established_estimated is true for an estimate (it can be one month later than the real month), so say so when you show it. " +
         "When next_cursor is not null, call again with the same filters, the same order and cursor to get the next page. " +
+        "If the API says the cursor has expired (for example after the founding-month definition changed), start again from the first page without cursor. " +
         "Set format to csv to also receive a ready-to-save CSV (UTF-8, CRLF). " +
         "Phone, contact form and fax come with their values (number / form URL) on every plan, including Free; plans differ only in the monthly company quota. " +
         "Each company returned counts against the user's monthly company quota for list search (remaining_this_month), separately from API requests. " +
@@ -996,6 +1032,7 @@ export function createServer(options: ServerOptions): McpServer {
         "The export runs in the background: if status is still running, call again with exactly the poll_arguments it returns (export_id, plus include_contact_provenance when it was requested); do not resend the filters. " +
         "The CSV includes the phone number and the contact form URL on every plan, including Free; plans differ only in the monthly company quota. " +
         "Set include_contact_provenance to true to add six columns at the end (source and observed date of the phone, fax and contact form, each kept separately); the default columns do not change. " +
+        "The last column is always the basis of the founding month: registered founding date, or estimated from the date the corporate number was assigned. Tell the user that estimated months can be one month later than the real one. " +
         "When you call again with only export_id, the value given when the export was started is kept.",
       inputSchema: {
         ...FILTER_INPUT,
@@ -1063,7 +1100,7 @@ export function createServer(options: ServerOptions): McpServer {
           export_id: id,
           status: "succeeded",
           rows: job.row_count,
-          download_url: withContactProvenance(job.download_url, includeProvenance),
+          download_url: withExtraColumns(job.download_url, includeProvenance),
           contact_provenance_columns: includeProvenance,
           download_expires_in_hours: job.download_url ? 24 : null,
           contact_detail_included: job.contact_detail_included,
