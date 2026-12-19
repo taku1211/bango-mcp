@@ -18,6 +18,8 @@ export type Envelope<T> = {
       batch_rows?: { limit: number | null; remaining: number | null; unlimited: boolean } | null;
       /** エリア・業種リスト（/companies/profiles）で返した社数の月間枠 */
       profile_rows?: { limit: number | null; remaining: number | null; unlimited: boolean } | null;
+      /** Web で購入した追加分の社数。プランの月間枠を使い切った後に、期限の近いものから使われる。提供していない環境では返らない */
+      profile_credits?: { remaining: number; total_available: number; next_expires_at: string | null } | null;
     };
     source?: { name: string; updated_at: string | null };
   };
@@ -200,7 +202,7 @@ function toBangoError(status: number, p: Problem, invalidKeyHint: string, path =
       const wait = p.retry_after ? `${p.retry_after}秒ほど待ってから` : "しばらく待ってから";
       if (code === "QUOTA_EXCEEDED" && p.limit_scope === "profile_rows") {
         return new BangoError(
-          `今月のエリア・業種リストの社数枠を使い切りました${detail}。枠は月初にリセットされます。社数を増やす場合は ${PRICING_URL} で上位プランを確認してください。`,
+          `今月のエリア・業種リストの社数枠（購入した追加分を含む）を使い切りました${detail}。プランの枠は月初にリセットされます。社数を増やす場合は ${PRICING_URL} で上位プランか追加購入を確認してください（購入はWebの画面から行います）。`,
           status,
           code,
         );

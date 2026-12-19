@@ -416,6 +416,38 @@ describe("bango_list_companies", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("reports purchased extra companies beside the monthly quota", async () => {
+    const body = listBody([profile("1000000000001")], null, 12);
+    (body.meta.quota as Record<string, unknown>).profile_credits = {
+      remaining: 300,
+      total_available: 312,
+      next_expires_at: "2027-06-18T03:34:00.000Z",
+    };
+    const client = await connect(() => ({ status: 200, body }));
+
+    const result = await client.callTool({ name: "bango_list_companies", arguments: { prefecture: "27" } });
+
+    expect(result.structuredContent).toMatchObject({
+      remaining_this_month: 12,
+      purchased_remaining: 300,
+      purchased_next_expires_at: "2027-06-18T03:34:00.000Z",
+      available_total: 312,
+    });
+  });
+
+  it("keeps the old fields when the API does not report purchased companies", async () => {
+    const client = await connect(() => ({ status: 200, body: listBody([profile("1000000000001")], null, 12) }));
+
+    const result = await client.callTool({ name: "bango_list_companies", arguments: { prefecture: "27" } });
+
+    expect(result.structuredContent).toMatchObject({
+      remaining_this_month: 12,
+      purchased_remaining: null,
+      purchased_next_expires_at: null,
+      available_total: 12,
+    });
+  });
+
   it("explains the monthly company quota when it runs out", async () => {
     const client = await connect(() => ({
       status: 429,
@@ -425,7 +457,23 @@ describe("bango_list_companies", () => {
     const result = await client.callTool({ name: "bango_list_companies", arguments: { prefecture: "27" } });
 
     expect(result.isError).toBe(true);
-    expect(JSON.stringify(result.content)).toContain("社数");
+    const text = JSON.stringify(result.content);
+    expect(text).toContain("社数");
+    // 購入はWebの画面だけ。MCPから買わない。
+    expect(text).toContain("追加購入");
+    expect(text).toContain("https://bango-api.jp/pricing");
+  });
+
+  it("does not suggest buying companies when the API request quota runs out", async () => {
+    const client = await connect(() => ({
+      status: 429,
+      body: { status: 429, code: "QUOTA_EXCEEDED", limit_scope: "api_requests", retry_after: 3600 },
+    }));
+
+    const result = await client.callTool({ name: "bango_list_companies", arguments: { prefecture: "27" } });
+
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).not.toContain("追加購入");
   });
 });
 });
@@ -576,6 +624,71 @@ describe("bango_count_companies", () => {
     const out = result.structuredContent as Record<string, any>;
     expect(out).toMatchObject({ total: 1200, already_delivered_this_month: 100, remaining_this_month: 400 });
     expect(out.hint).toContain("今月の残り枠は 400 社");
+  });
+
+  const countBody = (credits: Record<string, unknown> | undefined) =>
+    env(
+      "company_profile_count",
+      {
+        total: 1200,
+        with_website: 1200,
+        with_phone: 900,
+        with_contact_form: 1200,
+        by_industry_major: [],
+        excluded: 0,
+        already_delivered_this_month: 100,
+        quota_needed: 1100,
+      },
+      {
+        meta: {
+          quota: {
+            profile_rows: { unlimited: false, limit: 500, remaining: 400 },
+            ...(credits ? { profile_credits: credits } : {}),
+          },
+        },
+      },
+    );
+
+  it("counts purchased companies into what fits this month", async () => {
+    const client = await connect(() => ({
+      status: 200,
+      body: countBody({ remaining: 300, total_available: 700, next_expires_at: "2027-06-18T03:34:00.000Z" }),
+    }));
+
+    const result = await client.callTool({ name: "bango_count_companies", arguments: { prefecture: "27" } });
+
+    const out = result.structuredContent as Record<string, any>;
+    expect(out).toMatchObject({ remaining_this_month: 400, purchased_remaining: 300, available_total: 700 });
+    expect(out.hint).toContain("700 社");
+    expect(out.hint).toContain("プラン内 400 社");
+    expect(out.hint).toContain("購入分 300 社");
+  });
+
+  it("says the purchased companies cover the rest when they are enough", async () => {
+    const client = await connect(() => ({
+      status: 200,
+      body: countBody({ remaining: 800, total_available: 1200, next_expires_at: "2027-06-18T03:34:00.000Z" }),
+    }));
+
+    const result = await client.callTool({ name: "bango_count_companies", arguments: { prefecture: "27" } });
+
+    const out = result.structuredContent as Record<string, any>;
+    expect(out.hint).not.toContain("全件は入りません");
+    expect(out.hint).toContain("購入分");
+  });
+
+  it("reports nothing purchased and no limit on an unlimited plan", async () => {
+    const body = countBody(undefined);
+    (body.meta as any).quota.profile_rows = { unlimited: true, limit: null, remaining: null };
+    const client = await connect(() => ({ status: 200, body }));
+
+    const result = await client.callTool({ name: "bango_count_companies", arguments: { prefecture: "27" } });
+
+    expect(result.structuredContent).toMatchObject({
+      remaining_this_month: null,
+      purchased_remaining: null,
+      available_total: null,
+    });
   });
 
   it("asks for an area or industry instead of calling the API", async () => {
@@ -767,5 +880,6 @@ describe("bango_export_companies_csv", () => {
     expect(missing.isError).toBe(true);
     expect(failed.isError).toBe(true);
     expect(JSON.stringify(failed.content)).toContain("今月の社数枠を使い切っている");
+    expect(JSON.stringify(failed.content)).toContain("追加購入");
   });
 });

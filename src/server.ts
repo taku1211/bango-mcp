@@ -191,6 +191,33 @@ type ContactFieldProvenance = { source: string | null; observed_at: string | nul
 
 type CompanyRow = ReturnType<typeof toCompanyRow>;
 
+// 範囲検索で今月使える社数。プランの月間枠（remaining_this_month）と、Web で購入した追加分を分けて返す。
+// 追加分を返さない API（提供前・旧版）では purchased_* は null、available_total はプラン枠の残りと同じ。
+function listCapacity(quota: NonNullable<Envelope<unknown>["meta"]>["quota"]) {
+  const rows = quota?.profile_rows;
+  const remaining = rows && !rows.unlimited ? rows.remaining : null;
+  const credits = quota?.profile_credits ?? null;
+  return {
+    remaining_this_month: remaining,
+    purchased_remaining: credits ? credits.remaining : null,
+    purchased_next_expires_at: credits ? credits.next_expires_at : null,
+    available_total: remaining === null ? null : credits ? credits.total_available : remaining,
+  };
+}
+
+function capacityHint(capacity: ReturnType<typeof listCapacity>, needed: number): string {
+  const { remaining_this_month: plan, purchased_remaining: purchased, available_total: total } = capacity;
+  if (plan === null || total === null) return "。";
+  if (needed > total) {
+    const breakdown = purchased === null ? "" : `（プラン内 ${plan} 社＋購入分 ${purchased} 社）`;
+    return `（今月の残り枠は ${total} 社${breakdown}なので、全件は入りません。何社にするかユーザーに確認してください）。`;
+  }
+  if (purchased !== null && needed > plan) {
+    return `。プラン内の残り ${plan} 社を超える分は、購入分（残り ${purchased} 社）から使われます。`;
+  }
+  return "。";
+}
+
 function toCompanyRow(p: ProfileRow) {
   return {
     corporate_number: p.corporate_number,
@@ -892,7 +919,7 @@ export function createServer(options: ServerOptions): McpServer {
         "When next_cursor is not null, call again with the same filters, the same order and cursor to get the next page. " +
         "Set format to csv to also receive a ready-to-save CSV (UTF-8, CRLF). " +
         "Phone, contact form and fax come with their values (number / form URL) on every plan, including Free; plans differ only in the monthly company quota. " +
-        "Each company returned counts against the user's monthly company quota for list search (remaining_this_month), separately from API requests. " +
+        "Each company returned counts against the user's monthly company quota for list search (remaining_this_month), separately from API requests; once it is used up, extra companies the user bought on the Bango API website are used (purchased_remaining, soonest-expiring first), and available_total is what is left in all. " +
         "Ask for only as many companies as the user needs.",
       inputSchema: {
         ...FILTER_INPUT,
@@ -917,8 +944,7 @@ export function createServer(options: ServerOptions): McpServer {
         const res = await client.get<ProfileRow[]>("/companies/profiles", { ...params, order: query.order, limit: limit ?? 20, cursor });
 
         const companies = res.data.map(toCompanyRow);
-        const quota = res.meta?.quota?.profile_rows;
-        const remaining = quota && !quota.unlimited ? quota.remaining : null;
+        const capacity = listCapacity(res.meta?.quota);
         const next = res.next_cursor ?? null;
         let hint: string;
         if (companies.length === 0) {
@@ -934,7 +960,7 @@ export function createServer(options: ServerOptions): McpServer {
           ...(format === "csv" ? { csv: toCsv(companies) } : {}),
           has_more: !!res.has_more,
           next_cursor: next,
-          remaining_this_month: remaining,
+          ...capacity,
           hint,
           source_notice: LIST_SOURCE_NOTICE,
         });
@@ -949,7 +975,8 @@ export function createServer(options: ServerOptions): McpServer {
       description:
         "Count Japanese companies matching an area / industry before making a list, with a breakdown (with website, with phone, with contact form, by industry). " +
         "Free: it does not use the monthly company quota, so call it first whenever the user asks for a list, and tell them the count before fetching rows. " +
-        "Also returns how many of them were already delivered this month (re-delivering them is free) and how many quota rows a full export would use. " +
+        "Also returns how many of them were already delivered this month (re-delivering them is free), how many quota rows a full export would use, and what is left this month (remaining_this_month for the plan, purchased_remaining for extra companies bought on the website, available_total for both). " +
+        "This tool never buys anything; if the user needs more, point them to the plans and extra purchases on the website. " +
         "Takes the same filters as bango_list_companies (order does not change a count).",
       inputSchema: { ...FILTER_INPUT },
       annotations: { title: "エリア・業種に合う会社の数を数える", ...READ_ONLY },
@@ -959,8 +986,7 @@ export function createServer(options: ServerOptions): McpServer {
         const resolved = resolveFilters(args);
         if (!resolved.ok) return fail(resolved.message);
         const res = await client.get<CompanyCount>("/companies/profiles/count", resolved.params);
-        const quota = res.meta?.quota?.profile_rows;
-        const remaining = quota && !quota.unlimited ? quota.remaining : null;
+        const capacity = listCapacity(res.meta?.quota);
         const c = res.data;
         return ok({
           query: resolved.query,
@@ -971,14 +997,12 @@ export function createServer(options: ServerOptions): McpServer {
           by_industry: c.by_industry_major.slice(0, 10),
           already_delivered_this_month: c.already_delivered_this_month,
           quota_needed_for_all: c.quota_needed,
-          remaining_this_month: remaining,
+          ...capacity,
           hint:
             c.total === 0
               ? "該当なし。業種を外す、市区町村を都道府県に広げる、has_* の条件を外す、のどれかで数え直してください。"
               : "件数をユーザーに伝えてください。中身を見たいなら bango_list_companies を limit 5 程度で、CSVで全部欲しいなら bango_export_companies_csv を使います" +
-                (remaining !== null && c.quota_needed > remaining
-                  ? `（今月の残り枠は ${remaining} 社なので、全件は入りません。何社にするかユーザーに確認してください）。`
-                  : "。"),
+                capacityHint(capacity, c.quota_needed),
           source_notice: LIST_SOURCE_NOTICE,
         });
       }),
@@ -992,7 +1016,7 @@ export function createServer(options: ServerOptions): McpServer {
       description:
         "Export a company list (same filters as bango_list_companies) as a CSV file and return a download link valid for 24 hours, instead of putting rows in the chat. " +
         "Use this when the user wants more than a handful of companies or asks for a CSV / Excel file. Count first with bango_count_companies and agree on max_rows. " +
-        "Each newly delivered company uses the monthly company quota once per month; companies already delivered this month are free. If the quota runs out midway, the CSV contains what fit. " +
+        "Each newly delivered company uses the monthly company quota once per month (then any extra companies the user bought on the website); companies already delivered this month are free. If both run out midway, the CSV contains what fit. " +
         "The export runs in the background: if status is still running, call again with exactly the poll_arguments it returns (export_id, plus include_contact_provenance when it was requested); do not resend the filters. " +
         "The CSV includes the phone number and the contact form URL on every plan, including Free; plans differ only in the monthly company quota. " +
         "Set include_contact_provenance to true to add six columns at the end (source and observed date of the phone, fax and contact form, each kept separately); the default columns do not change. " +
@@ -1054,7 +1078,7 @@ export function createServer(options: ServerOptions): McpServer {
         if (job.status === "failed") {
           return fail(
             job.error_code === "quota_exceeded"
-              ? `今月の社数枠を使い切っているため、CSVを作れませんでした。来月まで待つか、プランを上げると続けられます（${PRICING_URL}）。`
+              ? `今月の社数枠を使い切っているため（購入した追加分も含めて）、CSVを作れませんでした。来月まで待つか、上位プランか追加購入（Webの画面から）で続けられます（${PRICING_URL}）。`
               : "CSVを作れませんでした。少し待ってから、条件を指定してもう一度書き出してください。",
           );
         }
@@ -1072,7 +1096,7 @@ export function createServer(options: ServerOptions): McpServer {
             (job.download_url
               ? "download_url をそのままユーザーに渡してください（24時間有効。開くとCSVが保存されます。Excelでも文字化けしません）。"
               : `ダウンロードリンクを作れなかったので、${LISTS_URL} の画面から同じ条件で書き出すよう案内してください。`) +
-            (stoppedByQuota ? " 今月の社数枠に達したため、入った分までのCSVです。" : "") +
+            (stoppedByQuota ? " 今月の社数枠に達したため（購入した追加分も含めて）、入った分までのCSVです。" : "") +
             (job.contact_detail_included ? "" : " この書き出しは電話番号・フォームが「あり/なし」だけになっています。同じ条件でもう一度書き出すと値まで入ります。"),
           source_notice: LIST_SOURCE_NOTICE,
         });
