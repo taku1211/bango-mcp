@@ -516,6 +516,39 @@ describe("bango_list_companies", () => {
       expect(row.contact).toEqual(contact);
     });
 
+    it("gives the same tool-choice rule in the instructions, every list tool description and the count hint (#951 review P2)", async () => {
+      const client = await connect(() => ({ status: 200, body: listBody([], null, 5) }));
+      const instructions = client.getInstructions() ?? "";
+      const { tools } = await client.listTools();
+      const desc = (name: string) => tools.find((t) => t.name === name)?.description ?? "";
+
+      // 100社以下で列指定 → 一覧＋columns＋csv_only、それ以上やダウンロード → 書き出し、一覧に無い項目 → get_company
+      expect(instructions).toContain("100社以下で列を指定した表・CSV");
+      expect(instructions).toContain("100社を超えるCSVやダウンロードリンクが欲しいときは bango_export_companies_csv");
+      expect(instructions).toContain("一覧に無い項目（インボイス登録状況など）が要る会社だけ bango_get_company");
+      expect(instructions).toContain("確認し直さずにそのまま取ってかまいません");
+      for (const name of ["bango_list_companies", "bango_count_companies", "bango_export_companies_csv"]) {
+        expect(desc(name)).toMatch(/up to 100 companies with chosen columns/);
+        expect(desc(name)).toMatch(/columns and format csv_only/);
+      }
+      expect(desc("bango_export_companies_csv")).toContain("more than 100 companies");
+      expect(desc("bango_export_companies_csv")).toContain("use it as max_rows without asking again");
+      expect(desc("bango_count_companies")).toContain("go ahead without asking again");
+      // 欠損しうることを明記し、個別照会は禁止せず一覧に無い項目のときに使える
+      expect(desc("bango_list_companies")).toContain("are null when Bango does not have or has not verified them");
+      expect(desc("bango_list_companies")).toContain("use bango_get_company only for companies where a field the list does not have");
+    });
+
+    it("says in the scope that website and phone can be empty, and when get_company is still useful", async () => {
+      const client = await connect(() => ({ status: 200, body: listBody([profile("1000000000011")], null, 5) }));
+
+      const result = await client.callTool({ name: "bango_list_companies", arguments: { prefecture: "27", format: "csv_only" } });
+
+      const scope = String((result.structuredContent as Record<string, any>).scope);
+      expect(scope).toContain("空（null）");
+      expect(scope).toContain("一覧に無い項目");
+    });
+
     it("makes a 100-company response far smaller with columns + csv_only, and writes the text without indentation", async () => {
       const data = Array.from({ length: 100 }, (_, i) => profile(String(1000000000100 + i), { contact }));
       const client = await connect(() => ({ status: 200, body: listBody(data, null, null) }));
@@ -711,6 +744,9 @@ describe("bango_count_companies", () => {
     const out = result.structuredContent as Record<string, any>;
     expect(out).toMatchObject({ total: 1200, already_delivered_this_month: 100, remaining_this_month: 400 });
     expect(out.hint).toContain("今月の残り枠は 400 社");
+    // 社数を指定済みで残り枠に収まるなら確かめ直さない（#951 レビュー P2）
+    expect(out.hint).toContain("社数を指定済みでその数が残り枠以内ならそのまま進め");
+    expect(out.hint).toContain("columns と format: csv_only");
   });
 
   it("asks for an area or industry instead of calling the API", async () => {

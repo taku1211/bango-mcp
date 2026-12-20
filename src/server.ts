@@ -321,7 +321,20 @@ function toColumnCsv(rows: CompanyRow[], columns: readonly ListColumn[]): string
 
 // 範囲検索（一覧・件数・CSV）が返す法人の範囲。行ごとに存続を確かめ直す呼び出しを防ぐために応答に添える（#951）。
 export const LIST_SCOPE_NOTICE =
-  "存続中の法人だけです（閉鎖法人と、国税庁で検索対象除外の法人は含みません）。所在地は国税庁の本店所在地、電話番号には掲載ページ（source_url）が付いています。行ごとに bango_get_company で確かめ直す必要はありません。";
+  "存続中の法人だけです（閉鎖法人と、国税庁で検索対象除外の法人は含みません）。所在地は国税庁の本店所在地です。" +
+  "公式サイト・電話番号・電話番号の掲載ページは、持っていない・確認できていない会社では空（null）です（has_website / has_phone で絞ったときは値があります）。" +
+  "存続や所在地を確かめるために行ごとに bango_get_company を呼ぶ必要はありません。一覧に無い項目（インボイス登録状況、カナ・英語名、閉鎖の経緯など）が要るときだけ使ってください。";
+
+// リストを作るときのツールの選び方。サーバーの instructions・各ツールの説明・件数の hint で同じ基準を使う（#951 レビュー P2）。
+export const LIST_TOOL_GUIDE =
+  "リストのツールの選び方: (1) 100社以下で列を指定した表・CSV（電話番号の掲載ページ phone_source_url が要るときは特に）は bango_list_companies に columns と format: csv_only を付けて取る（limit は最大100、続きは next_cursor）。" +
+  "(2) 100社を超えるCSVやダウンロードリンクが欲しいときは bango_export_companies_csv（このCSVには電話番号の掲載ページの列は無い）。" +
+  "(3) 一覧に無い項目（インボイス登録状況など）が要る会社だけ bango_get_company。";
+
+const LIST_TOOL_GUIDE_EN =
+  "Choosing a list tool: for a table/CSV of up to 100 companies with chosen columns (especially when the phone number's source page phone_source_url is needed), use bango_list_companies with columns and format csv_only; " +
+  "for more than 100 companies or a downloadable file, use bango_export_companies_csv (its CSV has no column for the phone's source page); " +
+  "use bango_get_company only for companies where a field the list does not have (e.g. invoice registration) is needed. ";
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -596,9 +609,10 @@ export function createServer(options: ServerOptions): McpServer {
         "会社名しか分からないときは bango_find_company、法人番号かT番号が分かっているときは bango_get_company、" +
         "請求書のT番号が有効かを確かめたいときは bango_check_invoice、会社名の一覧に法人番号をまとめて付けたいときは bango_match_companies、" +
         "エリアや業種で会社のリストを作りたいときは、まず bango_count_companies で件数と内訳を伝え（無料・枠を使わない）、" +
-        "中身を見たいと言われたら bango_list_companies で数社だけ見せ、まとまった数をCSVで欲しいときは bango_export_companies_csv でダウンロードリンクを渡します（行をチャットに並べない）。" +
-        "100社程度までの表を手元で作るときは、bango_list_companies に columns（必要な列だけ）と format: csv_only を付けて1回で取ります。" +
-        "リストの会社はすべて存続中の法人で、本店所在地・公式サイト・電話番号とその掲載ページが行に入っているので、行ごとに bango_get_company を呼ばないでください。" +
+        "中身を見たいと言われたら bango_list_companies で数社だけ見せます（行をチャットに並べすぎない）。" +
+        LIST_TOOL_GUIDE +
+        "ユーザーが社数を指定していて、その数が今月の残り枠に収まるなら、件数を伝えたあと確認し直さずにそのまま取ってかまいません。" +
+        "リストの会社はすべて存続中の法人で、所在地は本店所在地です。公式サイト・電話番号・その掲載ページは無い・未確認なら空です。存続や所在地の確認のために行ごとに bango_get_company を呼ばないでください。" +
         "候補が複数あって決めきれないときは、推測で1社に決めずにユーザーへ所在地などを確認してください。" +
         "回答で法人情報を示すときは、国税庁の公表情報をもとにしたデータであり国税庁が保証するものではないことを添えてください。",
     },
@@ -960,6 +974,8 @@ export function createServer(options: ServerOptions): McpServer {
         "Choose order to sort by name, newest founding, most employees, most recently verified or corporate number (default: companies first). " +
         "When next_cursor is not null, call again with the same filters, the same order and cursor to get the next page. " +
         "Every company returned is active (not closed) and its address is the registered head office, so do not call bango_get_company per row to confirm 存続 or the address. " +
+        "Website, phone and the phone's source page are null when Bango does not have or has not verified them (filter with has_website / has_phone to get only companies that have them). " +
+        LIST_TOOL_GUIDE_EN +
         "To keep the response small, pass columns with only the fields the user needs (e.g. [\"corporate_number\",\"name\",\"address\",\"website_url\",\"phone\",\"phone_source_url\"]); rows then contain just those keys. " +
         "Set format to csv to also receive a ready-to-save CSV (UTF-8, CRLF), or csv_only to receive only the CSV (no row objects): the smallest response, best for building a file of up to 100 companies in one call. " +
         "phone_source_url is the page where the phone number was found; website_source is a label of how the URL was found, not a URL. " +
@@ -1004,7 +1020,7 @@ export function createServer(options: ServerOptions): McpServer {
         const rows = res.data.map(toCompanyRow);
         // 重なった列名を除いて順番を保つ（同じ列を2回頼まれても1回だけ出す）。
         const cols = columns ? [...new Set(columns)] : null;
-        const companies = cols ? rows.map((r) => pickColumns(r, cols)) : rows;
+        const companies = format === "csv_only" ? null : cols ? rows.map((r) => pickColumns(r, cols)) : rows;
         const csv = format === "csv" || format === "csv_only" ? (cols ? toColumnCsv(rows, cols) : toCsv(rows)) : null;
         const quota = res.meta?.quota?.profile_rows;
         const remaining = quota && !quota.unlimited ? quota.remaining : null;
@@ -1040,7 +1056,9 @@ export function createServer(options: ServerOptions): McpServer {
         "Count Japanese companies matching an area / industry before making a list, with a breakdown (with website, with phone, with contact form, by industry). " +
         "Free: it does not use the monthly company quota, so call it first whenever the user asks for a list, and tell them the count before fetching rows. " +
         "Also returns how many of them were already delivered this month (re-delivering them is free) and how many quota rows a full export would use. " +
-        "Takes the same filters as bango_list_companies (order does not change a count).",
+        "Takes the same filters as bango_list_companies (order does not change a count). " +
+        "If the user already said how many companies they want and that fits remaining_this_month, go ahead without asking again, even when the total match count is larger. " +
+        LIST_TOOL_GUIDE_EN.trimEnd(),
       inputSchema: { ...FILTER_INPUT },
       annotations: { title: "エリア・業種に合う会社の数を数える", ...READ_ONLY },
     },
@@ -1065,10 +1083,11 @@ export function createServer(options: ServerOptions): McpServer {
           hint:
             c.total === 0
               ? "該当なし。業種を外す、市区町村を都道府県に広げる、has_* の条件を外す、のどれかで数え直してください。"
-              : "件数をユーザーに伝えてください。中身を見たいなら bango_list_companies を limit 5 程度で、100社までの表なら bango_list_companies に columns と format: csv_only を付けて1回で、それより多くCSVで欲しいなら bango_export_companies_csv を使います" +
+              : "件数をユーザーに伝えてください。" +
+                LIST_TOOL_GUIDE +
                 (remaining !== null && c.quota_needed > remaining
-                  ? `（今月の残り枠は ${remaining} 社なので、全件は入りません。何社にするかユーザーに確認してください）。`
-                  : "。"),
+                  ? `今月の残り枠は ${remaining} 社なので全件は入りません。ユーザーが社数を指定済みでその数が残り枠以内ならそのまま進め、指定がなければ何社にするか確認してください。`
+                  : "ユーザーが社数を指定済みなら、確認し直さずにそのまま進めてかまいません。"),
           source_notice: LIST_SOURCE_NOTICE,
         });
       }),
@@ -1081,14 +1100,15 @@ export function createServer(options: ServerOptions): McpServer {
       title: "エリア・業種の会社リストをCSVで書き出す",
       description:
         "Export a company list (same filters as bango_list_companies) as a CSV file and return a download link valid for 24 hours, instead of putting rows in the chat. " +
-        "Use this when the user wants more than a handful of companies or asks for a CSV / Excel file. Count first with bango_count_companies and agree on max_rows. " +
+        "Use this for more than 100 companies or when the user wants a downloadable CSV / Excel file. For up to 100 companies with chosen columns, prefer bango_list_companies with columns and format csv_only. " +
+        "Count first with bango_count_companies; if the user already gave the number of companies, use it as max_rows without asking again. " +
         "Each newly delivered company uses the monthly company quota once per month; companies already delivered this month are free. If the quota runs out midway, the CSV contains what fit. " +
         "The export runs in the background: if status is still running, call again with exactly the poll_arguments it returns (export_id, plus include_contact_provenance when it was requested); do not resend the filters. " +
         "The CSV includes the phone number and the contact form URL on every plan, including Free; plans differ only in the monthly company quota. " +
         "Set include_contact_provenance to true to add six columns at the end (source and observed date of the phone, fax and contact form, each kept separately); the default columns do not change. " +
         "When you call again with only export_id, the value given when the export was started is kept. " +
         "The downloaded CSV does not contain the page URL where each phone number was found; if the user needs that for up to 100 companies, use bango_list_companies with columns including phone_source_url and format csv_only instead. " +
-        "All exported companies are active (not closed), so do not look them up one by one with bango_get_company.",
+        "All exported companies are active (not closed), so do not look them up one by one with bango_get_company to confirm that; use it only for fields the list does not have.",
       inputSchema: {
         ...FILTER_INPUT,
         ...ORDER_INPUT,
