@@ -169,10 +169,10 @@ type ProfileRow = {
   contact?: {
     has_phone?: boolean;
     has_contact_form?: boolean;
-    phone?: { number?: string } | null;
+    phone?: { number?: string; type?: string; source_url?: string | null } | null;
     form_url?: string | null;
     has_fax?: boolean;
-    fax?: { number?: string } | null;
+    fax?: { number?: string; source_url?: string | null } | null;
     // 互換用の共通の出典・観測日。各項目の来歴は保証しない（項目ごとの来歴は provenance）。
     source?: string | null;
     observed_at?: string | null;
@@ -257,6 +257,72 @@ function toCsv(rows: CompanyRow[]): string {
   return `${lines.join("\r\n")}\r\n`;
 }
 
+// 一覧で必要な列だけを返すための列定義（#951）。見出しは CSV に使う。
+// 値は API が返したものだけを使い、別の項目から推して埋めない（例: 電話の観測日に連絡先全体の観測日を使わない）。
+const LIST_COLUMNS = {
+  corporate_number: { header: "法人番号", get: (r: CompanyRow) => r.corporate_number },
+  name: { header: "法人名", get: (r: CompanyRow) => r.name },
+  address: {
+    header: "本店所在地",
+    get: (r: CompanyRow) => {
+      const parts = [r.prefecture, r.city, r.street].filter((v): v is string => !!v);
+      return parts.length > 0 ? parts.join("") : null;
+    },
+  },
+  prefecture: { header: "都道府県", get: (r: CompanyRow) => r.prefecture },
+  city: { header: "市区町村", get: (r: CompanyRow) => r.city },
+  street: { header: "番地", get: (r: CompanyRow) => r.street },
+  post_code: { header: "郵便番号", get: (r: CompanyRow) => r.post_code },
+  website_url: { header: "公式サイトURL", get: (r: CompanyRow) => r.website?.url ?? null },
+  website_status: { header: "URLの確認状態", get: (r: CompanyRow) => r.website?.status ?? null },
+  website_source: { header: "URLの出典", get: (r: CompanyRow) => r.website?.source ?? null },
+  website_observed_at: { header: "URLの観測日", get: (r: CompanyRow) => r.website?.observed_at ?? null },
+  industry_major: { header: "業種(大分類)", get: (r: CompanyRow) => r.industry?.major ?? null },
+  industry_minor: { header: "業種(細分類)", get: (r: CompanyRow) => r.industry?.minor ?? null },
+  jsic_code: { header: "日本標準産業分類コード", get: (r: CompanyRow) => r.industry?.jsic_code ?? null },
+  jsic_name: { header: "日本標準産業分類名", get: (r: CompanyRow) => r.industry?.jsic_name ?? null },
+  phone: { header: "電話番号", get: (r: CompanyRow) => r.contact?.phone?.number ?? null },
+  phone_source_url: {
+    header: "電話番号の掲載ページ",
+    get: (r: CompanyRow) => r.contact?.phone?.source_url ?? r.contact?.provenance?.phone?.source_url ?? null,
+  },
+  phone_source: { header: "電話の出典", get: (r: CompanyRow) => r.contact?.provenance?.phone?.source ?? null },
+  phone_observed_at: {
+    header: "電話の観測日",
+    get: (r: CompanyRow) => r.contact?.provenance?.phone?.observed_at?.slice(0, 10) ?? null,
+  },
+  contact_form_url: { header: "問い合わせフォームURL", get: (r: CompanyRow) => r.contact?.form_url ?? null },
+  fax: { header: "FAX番号", get: (r: CompanyRow) => r.contact?.fax?.number ?? null },
+  fax_source_url: {
+    header: "FAX番号の掲載ページ",
+    get: (r: CompanyRow) => r.contact?.fax?.source_url ?? r.contact?.provenance?.fax?.source_url ?? null,
+  },
+  contact_source: { header: "連絡先の出典", get: (r: CompanyRow) => r.contact?.source ?? null },
+  contact_observed_at: { header: "連絡先の観測日", get: (r: CompanyRow) => r.contact?.observed_at?.slice(0, 10) ?? null },
+  established_year_month: { header: "設立年月(推定)", get: (r: CompanyRow) => r.established_year_month ?? null },
+  insured_employees: {
+    header: "被保険者数(厚生年金)",
+    get: (r: CompanyRow) => (r.insured_employees?.count == null ? null : String(r.insured_employees.count)),
+  },
+} as const;
+
+type ListColumn = keyof typeof LIST_COLUMNS;
+const LIST_COLUMN_KEYS = Object.keys(LIST_COLUMNS) as [ListColumn, ...ListColumn[]];
+
+function pickColumns(r: CompanyRow, columns: readonly ListColumn[]): Record<string, string | null> {
+  return Object.fromEntries(columns.map((c) => [c, LIST_COLUMNS[c].get(r)]));
+}
+
+function toColumnCsv(rows: CompanyRow[], columns: readonly ListColumn[]): string {
+  const lines = [columns.map((c) => csvCell(LIST_COLUMNS[c].header)).join(",")];
+  for (const r of rows) lines.push(columns.map((c) => csvCell(LIST_COLUMNS[c].get(r))).join(","));
+  return `${lines.join("\r\n")}\r\n`;
+}
+
+// 範囲検索（一覧・件数・CSV）が返す法人の範囲。行ごとに存続を確かめ直す呼び出しを防ぐために応答に添える（#951）。
+export const LIST_SCOPE_NOTICE =
+  "存続中の法人だけです（閉鎖法人と、国税庁で検索対象除外の法人は含みません）。所在地は国税庁の本店所在地、電話番号には掲載ページ（source_url）が付いています。行ごとに bango_get_company で確かめ直す必要はありません。";
+
 // ---------------------------------------------------------------------------
 // helpers
 
@@ -270,7 +336,8 @@ function withContactProvenance(url: string | null, include: boolean): string | n
 
 function ok(structured: Record<string, unknown>): CallToolResult {
   return {
-    content: [{ type: "text", text: JSON.stringify(structured, null, 2) }],
+    // 字下げしない（100社の一覧で約3割小さくなる。AIの文脈に入る量を減らす。#951）。
+    content: [{ type: "text", text: JSON.stringify(structured) }],
     structuredContent: structured,
   };
 }
@@ -530,6 +597,8 @@ export function createServer(options: ServerOptions): McpServer {
         "請求書のT番号が有効かを確かめたいときは bango_check_invoice、会社名の一覧に法人番号をまとめて付けたいときは bango_match_companies、" +
         "エリアや業種で会社のリストを作りたいときは、まず bango_count_companies で件数と内訳を伝え（無料・枠を使わない）、" +
         "中身を見たいと言われたら bango_list_companies で数社だけ見せ、まとまった数をCSVで欲しいときは bango_export_companies_csv でダウンロードリンクを渡します（行をチャットに並べない）。" +
+        "100社程度までの表を手元で作るときは、bango_list_companies に columns（必要な列だけ）と format: csv_only を付けて1回で取ります。" +
+        "リストの会社はすべて存続中の法人で、本店所在地・公式サイト・電話番号とその掲載ページが行に入っているので、行ごとに bango_get_company を呼ばないでください。" +
         "候補が複数あって決めきれないときは、推測で1社に決めずにユーザーへ所在地などを確認してください。" +
         "回答で法人情報を示すときは、国税庁の公表情報をもとにしたデータであり国税庁が保証するものではないことを添えてください。",
     },
@@ -890,7 +959,10 @@ export function createServer(options: ServerOptions): McpServer {
         "Filter by contact data (has_website / has_phone / has_contact_form / has_fax: true = has it, false = lacks it), employee count, founding month and last-verified date. " +
         "Choose order to sort by name, newest founding, most employees, most recently verified or corporate number (default: companies first). " +
         "When next_cursor is not null, call again with the same filters, the same order and cursor to get the next page. " +
-        "Set format to csv to also receive a ready-to-save CSV (UTF-8, CRLF). " +
+        "Every company returned is active (not closed) and its address is the registered head office, so do not call bango_get_company per row to confirm 存続 or the address. " +
+        "To keep the response small, pass columns with only the fields the user needs (e.g. [\"corporate_number\",\"name\",\"address\",\"website_url\",\"phone\",\"phone_source_url\"]); rows then contain just those keys. " +
+        "Set format to csv to also receive a ready-to-save CSV (UTF-8, CRLF), or csv_only to receive only the CSV (no row objects): the smallest response, best for building a file of up to 100 companies in one call. " +
+        "phone_source_url is the page where the phone number was found; website_source is a label of how the URL was found, not a URL. " +
         "Phone, contact form and fax come with their values (number / form URL) on every plan, including Free; plans differ only in the monthly company quota. " +
         "Each company returned counts against the user's monthly company quota for list search (remaining_this_month), separately from API requests. " +
         "Ask for only as many companies as the user needs.",
@@ -903,11 +975,24 @@ export function createServer(options: ServerOptions): McpServer {
           .regex(/^[A-Za-z0-9_-]{13,700}$/)
           .optional()
           .describe("前回の next_cursor。続きのページを取るときに、同じ条件・同じ order と一緒に渡す"),
-        format: z.enum(["rows", "csv"]).optional().describe("csv にすると、表と一緒に保存用のCSV文字列（csv）も返す"),
+        format: z
+          .enum(["rows", "csv", "csv_only"])
+          .optional()
+          .describe("csv にすると、表と一緒に保存用のCSV文字列（csv）も返す。csv_only は CSV 文字列だけを返す（行のオブジェクトを返さないので最も小さい）"),
+        columns: z
+          .array(z.enum(LIST_COLUMN_KEYS))
+          .min(1)
+          .max(LIST_COLUMN_KEYS.length)
+          .optional()
+          .describe(
+            "返す列（この順で並べる）。指定すると各行はこの列だけの平らな形になり、CSV もこの列だけになる。省略時は従来どおり全項目。" +
+              "例: [\"corporate_number\",\"name\",\"address\",\"website_url\",\"phone\",\"phone_source_url\"]。" +
+              "address は都道府県＋市区町村＋番地（本店所在地）、phone_source_url は電話番号が載っていたページ、website_source はURLを見つけた経路の名前（URLではない）",
+          ),
       },
       annotations: { title: "エリア・業種で会社のリストを作る", ...READ_ONLY },
     },
-    async ({ limit, cursor, format, order, ...filters }) =>
+    async ({ limit, cursor, format, columns, order, ...filters }) =>
       guard(async () => {
         const resolved = resolveFilters(filters);
         if (!resolved.ok) return fail(resolved.message);
@@ -916,12 +1001,16 @@ export function createServer(options: ServerOptions): McpServer {
 
         const res = await client.get<ProfileRow[]>("/companies/profiles", { ...params, order: query.order, limit: limit ?? 20, cursor });
 
-        const companies = res.data.map(toCompanyRow);
+        const rows = res.data.map(toCompanyRow);
+        // 重なった列名を除いて順番を保つ（同じ列を2回頼まれても1回だけ出す）。
+        const cols = columns ? [...new Set(columns)] : null;
+        const companies = cols ? rows.map((r) => pickColumns(r, cols)) : rows;
+        const csv = format === "csv" || format === "csv_only" ? (cols ? toColumnCsv(rows, cols) : toCsv(rows)) : null;
         const quota = res.meta?.quota?.profile_rows;
         const remaining = quota && !quota.unlimited ? quota.remaining : null;
         const next = res.next_cursor ?? null;
         let hint: string;
-        if (companies.length === 0) {
+        if (rows.length === 0) {
           hint = "該当なし。業種を外す、市区町村を都道府県に広げる、has_website を外す、のいずれかで再検索してください。";
         } else if (next) {
           hint = `続きがあります。ユーザーがもっと必要なら cursor に "${next}" を渡して同じ条件で呼び出してください。`;
@@ -929,13 +1018,14 @@ export function createServer(options: ServerOptions): McpServer {
           hint = "これで条件に合う会社はすべてです。";
         }
         return ok({
-          query,
-          companies,
-          ...(format === "csv" ? { csv: toCsv(companies) } : {}),
+          query: cols ? { ...query, columns: cols } : query,
+          ...(format === "csv_only" ? { returned: rows.length } : { companies }),
+          ...(csv !== null ? { csv } : {}),
           has_more: !!res.has_more,
           next_cursor: next,
           remaining_this_month: remaining,
           hint,
+          scope: LIST_SCOPE_NOTICE,
           source_notice: LIST_SOURCE_NOTICE,
         });
       }),
@@ -975,7 +1065,7 @@ export function createServer(options: ServerOptions): McpServer {
           hint:
             c.total === 0
               ? "該当なし。業種を外す、市区町村を都道府県に広げる、has_* の条件を外す、のどれかで数え直してください。"
-              : "件数をユーザーに伝えてください。中身を見たいなら bango_list_companies を limit 5 程度で、CSVで全部欲しいなら bango_export_companies_csv を使います" +
+              : "件数をユーザーに伝えてください。中身を見たいなら bango_list_companies を limit 5 程度で、100社までの表なら bango_list_companies に columns と format: csv_only を付けて1回で、それより多くCSVで欲しいなら bango_export_companies_csv を使います" +
                 (remaining !== null && c.quota_needed > remaining
                   ? `（今月の残り枠は ${remaining} 社なので、全件は入りません。何社にするかユーザーに確認してください）。`
                   : "。"),
@@ -996,7 +1086,9 @@ export function createServer(options: ServerOptions): McpServer {
         "The export runs in the background: if status is still running, call again with exactly the poll_arguments it returns (export_id, plus include_contact_provenance when it was requested); do not resend the filters. " +
         "The CSV includes the phone number and the contact form URL on every plan, including Free; plans differ only in the monthly company quota. " +
         "Set include_contact_provenance to true to add six columns at the end (source and observed date of the phone, fax and contact form, each kept separately); the default columns do not change. " +
-        "When you call again with only export_id, the value given when the export was started is kept.",
+        "When you call again with only export_id, the value given when the export was started is kept. " +
+        "The downloaded CSV does not contain the page URL where each phone number was found; if the user needs that for up to 100 companies, use bango_list_companies with columns including phone_source_url and format csv_only instead. " +
+        "All exported companies are active (not closed), so do not look them up one by one with bango_get_company.",
       inputSchema: {
         ...FILTER_INPUT,
         ...ORDER_INPUT,
