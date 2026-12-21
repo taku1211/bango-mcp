@@ -395,6 +395,174 @@ describe("bango_list_companies", () => {
     ]);
   });
 
+  describe("columns and csv_only (#951)", () => {
+    const contact = {
+      has_phone: true, has_contact_form: true, has_fax: false, detail_available: true,
+      phone: { number: "0661234567", type: "fixed", source_url: "https://example.co.jp/company/" },
+      form_url: "https://example.co.jp/contact", fax: null,
+      source: "site_crawl:2026-11-22", observed_at: "2026-11-22T00:00:00.000Z",
+      provenance: { phone: { source: null, observed_at: null, source_url: "https://example.co.jp/company/" }, fax: null, form: null },
+    };
+    const six = ["corporate_number", "name", "address", "website_url", "phone", "phone_source_url"];
+
+    it("returns only the requested columns as flat rows, in order, with one API call and the same paging", async () => {
+      const calls: Array<{ url: URL; init: RequestInit }> = [];
+      const client = await connect(
+        () => ({ status: 200, body: listBody([profile("1000000000005", { contact })], "1000000000005", 400) }),
+        { calls },
+      );
+
+      const result = await client.callTool({
+        name: "bango_list_companies",
+        arguments: { prefecture: "大阪府", industry: "建設", has_website: true, has_phone: true, order: "corporate_number", limit: 100, columns: six },
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(calls).toHaveLength(1);
+      const q = calls[0].url.searchParams;
+      expect(calls[0].url.pathname).toBe("/v1/companies/profiles");
+      expect(q.get("limit")).toBe("100");
+      expect(q.get("order")).toBe("corporate_number");
+      expect(q.has("columns")).toBe(false); // 列の選択は MCP の中だけ。API の枠の数え方は変えない
+      const out = result.structuredContent as Record<string, any>;
+      expect(out.companies).toEqual([
+        {
+          corporate_number: "1000000000005",
+          name: "株式会社サンプル5",
+          address: "大阪府大阪市北区梅田1-1",
+          website_url: "https://example.co.jp/",
+          phone: "0661234567",
+          phone_source_url: "https://example.co.jp/company/",
+        },
+      ]);
+      expect(Object.keys(out.companies[0])).toEqual(six);
+      expect(out.query.columns).toEqual(six);
+      expect(out.next_cursor).toBe("1000000000005");
+      expect(out.remaining_this_month).toBe(400);
+      expect(out.scope).toContain("存続中の法人だけ");
+    });
+
+    it("returns only the CSV for csv_only, with Japanese headers for the chosen columns", async () => {
+      const client = await connect(() => ({ status: 200, body: listBody([profile("1000000000006", { contact })], null, 5) }));
+
+      const result = await client.callTool({
+        name: "bango_list_companies",
+        arguments: { prefecture: "大阪府", columns: six, format: "csv_only" },
+      });
+
+      const out = result.structuredContent as Record<string, any>;
+      expect(out.companies).toBeUndefined();
+      expect(out.returned).toBe(1);
+      expect(out.csv).toBe(
+        "法人番号,法人名,本店所在地,公式サイトURL,電話番号,電話番号の掲載ページ\r\n" +
+          "1000000000006,株式会社サンプル6,大阪府大阪市北区梅田1-1,https://example.co.jp/,0661234567,https://example.co.jp/company/\r\n",
+      );
+    });
+
+    it("keeps the full API-compatible CSV for csv_only without columns", async () => {
+      const client = await connect(() => ({ status: 200, body: listBody([profile("1000000000007")], null, 5) }));
+
+      const result = await client.callTool({ name: "bango_list_companies", arguments: { prefecture: "大阪府", format: "csv_only" } });
+
+      const out = result.structuredContent as Record<string, any>;
+      expect(out.companies).toBeUndefined();
+      expect(String(out.csv).split("\r\n")[0]).toContain("法人番号,法人名,都道府県,市区町村,番地,郵便番号,公式サイトURL");
+    });
+
+    it("leaves unknown values empty instead of borrowing them from other fields", async () => {
+      const noPhone = { ...contact, has_phone: false, phone: null, provenance: { phone: null, fax: null, form: null } };
+      const client = await connect(() => ({
+        status: 200,
+        body: listBody([profile("1000000000008", { contact: noPhone, web: null, address: { prefecture: "大阪府", city: null, street: null } })], null, 5),
+      }));
+
+      const result = await client.callTool({
+        name: "bango_list_companies",
+        arguments: { prefecture: "大阪府", columns: ["address", "website_url", "website_source", "phone", "phone_source_url", "phone_observed_at", "contact_observed_at"] },
+      });
+
+      const row = (result.structuredContent as Record<string, any>).companies[0];
+      // 電話の観測日は電話の来歴だけから取る（連絡先全体の観測日 contact_observed_at で埋めない）。
+      expect(row).toEqual({
+        address: "大阪府",
+        website_url: null,
+        website_source: null,
+        phone: null,
+        phone_source_url: null,
+        phone_observed_at: null,
+        contact_observed_at: "2026-11-22",
+      });
+    });
+
+    it("drops duplicate columns and rejects unknown ones without calling the API", async () => {
+      const calls: Array<{ url: URL; init: RequestInit }> = [];
+      const client = await connect(() => ({ status: 200, body: listBody([profile("1000000000009")], null, 5) }), { calls });
+
+      const dup = await client.callTool({ name: "bango_list_companies", arguments: { prefecture: "27", columns: ["name", "name", "corporate_number"] } });
+      expect(Object.keys((dup.structuredContent as Record<string, any>).companies[0])).toEqual(["name", "corporate_number"]);
+
+      const bad = await client.callTool({ name: "bango_list_companies", arguments: { prefecture: "27", columns: ["phone_number"] } });
+      expect(bad.isError).toBe(true);
+      expect(calls).toHaveLength(1);
+    });
+
+    it("keeps the default rows unchanged when columns is not given", async () => {
+      const client = await connect(() => ({ status: 200, body: listBody([profile("1000000000010", { contact })], null, 5) }));
+
+      const result = await client.callTool({ name: "bango_list_companies", arguments: { prefecture: "27" } });
+
+      const row = (result.structuredContent as Record<string, any>).companies[0];
+      expect(row).toMatchObject({ corporate_number: "1000000000010", prefecture: "大阪府", website: { url: "https://example.co.jp/" } });
+      expect(row.contact).toEqual(contact);
+    });
+
+    it("gives the same tool-choice rule in the instructions, every list tool description and the count hint (#951 review P2)", async () => {
+      const client = await connect(() => ({ status: 200, body: listBody([], null, 5) }));
+      const instructions = client.getInstructions() ?? "";
+      const { tools } = await client.listTools();
+      const desc = (name: string) => tools.find((t) => t.name === name)?.description ?? "";
+
+      // 100社以下で列指定 → 一覧＋columns＋csv_only、それ以上やダウンロード → 書き出し、一覧に無い項目 → get_company
+      expect(instructions).toContain("100社以下で列を指定した表・CSV");
+      expect(instructions).toContain("100社を超えるCSVやダウンロードリンクが欲しいときは bango_export_companies_csv");
+      expect(instructions).toContain("一覧に無い項目（インボイス登録状況など）が要る会社だけ bango_get_company");
+      expect(instructions).toContain("確認し直さずにそのまま取ってかまいません");
+      for (const name of ["bango_list_companies", "bango_count_companies", "bango_export_companies_csv"]) {
+        expect(desc(name)).toMatch(/up to 100 companies with chosen columns/);
+        expect(desc(name)).toMatch(/columns and format csv_only/);
+      }
+      expect(desc("bango_export_companies_csv")).toContain("more than 100 companies");
+      expect(desc("bango_export_companies_csv")).toContain("use it as max_rows without asking again");
+      expect(desc("bango_count_companies")).toContain("go ahead without asking again");
+      // 欠損しうることを明記し、個別照会は禁止せず一覧に無い項目のときに使える
+      expect(desc("bango_list_companies")).toContain("are null when Bango does not have or has not verified them");
+      expect(desc("bango_list_companies")).toContain("use bango_get_company only for companies where a field the list does not have");
+    });
+
+    it("says in the scope that website and phone can be empty, and when get_company is still useful", async () => {
+      const client = await connect(() => ({ status: 200, body: listBody([profile("1000000000011")], null, 5) }));
+
+      const result = await client.callTool({ name: "bango_list_companies", arguments: { prefecture: "27", format: "csv_only" } });
+
+      const scope = String((result.structuredContent as Record<string, any>).scope);
+      expect(scope).toContain("空（null）");
+      expect(scope).toContain("一覧に無い項目");
+    });
+
+    it("makes a 100-company response far smaller with columns + csv_only, and writes the text without indentation", async () => {
+      const data = Array.from({ length: 100 }, (_, i) => profile(String(1000000000100 + i), { contact }));
+      const client = await connect(() => ({ status: 200, body: listBody(data, null, null) }));
+
+      const full = await client.callTool({ name: "bango_list_companies", arguments: { prefecture: "27", limit: 100 } });
+      const slim = await client.callTool({ name: "bango_list_companies", arguments: { prefecture: "27", limit: 100, columns: six, format: "csv_only" } });
+
+      const text = (r: typeof full) => (r.content as Array<{ text: string }>)[0].text;
+      expect(text(full)).not.toContain("\n  ");
+      expect(text(slim).length * 4).toBeLessThan(text(full).length);
+      expect(String((slim.structuredContent as Record<string, any>).csv).trimEnd().split("\r\n")).toHaveLength(101);
+    });
+  });
+
   it("requires an area or an industry without calling the API", async () => {
     const calls: Array<{ url: URL; init: RequestInit }> = [];
     const client = await connect(() => ({ status: 200, body: listBody([], null, 5) }), { calls });
@@ -576,6 +744,9 @@ describe("bango_count_companies", () => {
     const out = result.structuredContent as Record<string, any>;
     expect(out).toMatchObject({ total: 1200, already_delivered_this_month: 100, remaining_this_month: 400 });
     expect(out.hint).toContain("今月の残り枠は 400 社");
+    // 社数を指定済みで残り枠に収まるなら確かめ直さない（#951 レビュー P2）
+    expect(out.hint).toContain("社数を指定済みでその数が残り枠以内ならそのまま進め");
+    expect(out.hint).toContain("columns と format: csv_only");
   });
 
   it("asks for an area or industry instead of calling the API", async () => {
