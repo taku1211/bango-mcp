@@ -18,7 +18,7 @@ npm login            # npm の bango-mcp を持っているアカウント
 npm publish          # prepublishOnly で typecheck・test・build が走る
 ```
 
-公開後、`npx -y bango-mcp --version` が `package.json` の version（いまは `0.4.0`）を返せばOKです。
+公開後、`npx -y bango-mcp --version` が `package.json` の version（いまは `0.5.0`）を返せばOKです。
 
 ## 3. 公式 MCP Registry に登録
 
@@ -42,6 +42,10 @@ mcp-publisher publish          # server.json を登録
 ## 5. バージョンを上げるとき
 
 `src/version.ts`・`package.json`・`server.json`（2か所）の version をそろえて上げてから、2〜3 を繰り返します。
+
+## 0.5.0（一覧の列の選択と CSV だけの応答）
+
+bango_list_companies に `columns`（返す列を選ぶ）と `format: "csv_only"`（CSV 文字列だけを返す）を足し、リストのツールの選び方（100社以下の列指定は一覧＋columns＋csv_only、100社超・ダウンロードは書き出し、一覧に無い項目だけ bango_get_company）を instructions・各ツール説明・件数の hint でそろえました（#25、houjin-search#951）。API の変更は無いので、すぐ公開できます。リモート版は #25 のマージで main から再デプロイ済み。手順は 0.3.0 と同じです。
 
 ## 0.4.0（連絡先の項目ごとの来歴）
 
