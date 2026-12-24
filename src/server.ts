@@ -859,7 +859,10 @@ export function createServer(options: ServerOptions): McpServer {
       description:
         "Match a list of company names (e.g. a customer list, sales list, or vendor master from a spreadsheet) to corporate numbers in one go (名寄せ). " +
         "Each row gets a confidence: 'confident' (safe to use), 'review' (several close candidates; show them to the user), or 'unmatched'. " +
-        "Pass up to 50 names per call; adding a prefecture per row improves accuracy. " +
+        "Pass up to 50 names per call. " +
+        "Adding the prefecture of the company's head office (本店所在地) per row narrows same-name companies; do not pass the prefecture of a shop, facility or branch, because the real company is then filtered out. " +
+        "If the head-office post code is known, pass post_code too: it picks one company among same-name companies but never confirms a match on its own. " +
+        "Writing the legal form (株式会社 etc.) makes companies with a different legal form come back as 'review', not 'confident'. " +
         "The job usually finishes within seconds. If it is still running when this tool returns, call it again with the returned job_id (and no companies) to fetch the result; do not resubmit the list. " +
         "Uses batch-row quota (Free plan: 50 rows per month). For a single company, bango_find_company is cheaper.",
       inputSchema: {
@@ -868,15 +871,22 @@ export function createServer(options: ServerOptions): McpServer {
             z.union([
               z.string().min(1).max(200),
               z.object({
-                name: z.string().min(1).max(200).describe("会社名"),
-                prefecture: z.string().optional().describe("都道府県（「東京」「13」など）"),
+                name: z.string().min(1).max(200).describe("会社名（株式会社などの法人格まで書くと、法人格の違う会社を確定しない）"),
+                prefecture: z
+                  .string()
+                  .optional()
+                  .describe("本店所在地の都道府県（「東京」「13」など）。店舗・施設・支店の所在地は入れない"),
+                post_code: z
+                  .string()
+                  .optional()
+                  .describe("本店所在地の郵便番号（7桁、ハイフン可）。同じ名前の会社が複数あるときに1社を選ぶ手がかり"),
               }),
             ]),
           )
           .min(1)
           .max(50)
           .optional()
-          .describe("会社名の配列（1〜50件）。文字列か {name, prefecture} の形"),
+          .describe("会社名の配列（1〜50件）。文字列か {name, prefecture, post_code} の形"),
         job_id: z.string().min(1).max(64).optional().describe("前回の呼び出しで返った job_id。結果の取得だけを行う"),
       },
       annotations: { title: "会社名の一覧に法人番号をまとめて付ける", ...READ_ONLY },
@@ -888,19 +898,24 @@ export function createServer(options: ServerOptions): McpServer {
 
         let jobId = job_id;
         if (companies) {
-          const payload: Array<{ name: string; prefecture_code?: string }> = [];
+          const payload: Array<{ name: string; prefecture_code?: string; post_code?: string }> = [];
           for (const [i, c] of companies.entries()) {
             if (typeof c === "string") {
               payload.push({ name: c });
               continue;
             }
+            const row: { name: string; prefecture_code?: string; post_code?: string } = { name: c.name };
             if (c.prefecture) {
               const code = toPrefectureCode(c.prefecture);
               if (!code) return fail(`${i + 1}件目の都道府県「${c.prefecture}」を解釈できませんでした。「東京都」「13」のように指定してください。`);
-              payload.push({ name: c.name, prefecture_code: code });
-            } else {
-              payload.push({ name: c.name });
+              row.prefecture_code = code;
             }
+            if (c.post_code) {
+              const pc = c.post_code.normalize("NFKC").replace(/[^0-9]/g, "");
+              if (pc.length !== 7) return fail(`${i + 1}件目の郵便番号「${c.post_code}」は7桁で指定してください（例: 540-0024）。`);
+              row.post_code = pc;
+            }
+            payload.push(row);
           }
           const body = { companies: payload };
           const submitted = await client.post<BatchJob>("/batch/match", body, { "Idempotency-Key": randomUUID() });

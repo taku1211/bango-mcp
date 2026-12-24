@@ -243,6 +243,56 @@ describe("tools", () => {
     expect((submit.init.headers as Record<string, string>)["Idempotency-Key"]).toBeTruthy();
   });
 
+  it("bango_match_companies passes a normalized head-office post_code", async () => {
+    let submitted: unknown;
+    const client = await connect((url, init) => {
+      if (url.pathname === "/v1/batch/match") {
+        submitted = JSON.parse(String(init.body)).companies;
+        return { status: 202, body: env("batch_job", { job_id: "job3", status: "queued" }) };
+      }
+      if (url.pathname === "/v1/batch/job3") {
+        return {
+          status: 200,
+          body: env("batch_job", { job_id: "job3", status: "completed", progress: { done: 2, total: 2 }, summary: { confident: 2, review: 0, unmatched: 0 }, error: null }),
+        };
+      }
+      return { status: 200, body: env("list", [], { has_more: false }) };
+    });
+    const res = await client.callTool({
+      name: "bango_match_companies",
+      arguments: {
+        companies: [
+          { name: "株式会社やすらぎ", prefecture: "東京都", post_code: "１２１－０８１３" },
+          { name: "株式会社川商", post_code: "540-0024" },
+        ],
+      },
+    });
+    expect(res.isError).toBeFalsy();
+    expect(submitted).toEqual([
+      { name: "株式会社やすらぎ", prefecture_code: "13", post_code: "1210813" },
+      { name: "株式会社川商", post_code: "5400024" },
+    ]);
+  });
+
+  it("bango_match_companies rejects a post_code that is not 7 digits without calling the API", async () => {
+    const calls: Array<{ url: URL; init: RequestInit }> = [];
+    const client = await connect(() => ({ status: 200, body: {} }), { calls });
+    const res = await client.callTool({
+      name: "bango_match_companies",
+      arguments: { companies: [{ name: "株式会社川商", post_code: "540-002" }] },
+    });
+    expect(res.isError).toBe(true);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("bango_match_companies describes prefecture as the head office prefecture", async () => {
+    const client = await connect(() => ({ status: 200, body: {} }));
+    const { tools } = await client.listTools();
+    const tool = tools.find((t) => t.name === "bango_match_companies")!;
+    expect(tool.description).toContain("head office");
+    expect(JSON.stringify(tool.inputSchema)).toContain("本店");
+  });
+
   it("bango_match_companies returns job_id when still processing", async () => {
     const client = await connect(() => ({
       status: 200,
