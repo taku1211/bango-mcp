@@ -18,7 +18,7 @@ npm login            # npm の bango-mcp を持っているアカウント
 npm publish          # prepublishOnly で typecheck・test・build が走る
 ```
 
-公開後、`npx -y bango-mcp --version` が `package.json` の version（いまは `0.5.0`）を返せばOKです。
+公開後、`npx -y bango-mcp --version` が `package.json` の version（いまは `0.5.1`）を返せばOKです。
 
 ## 3. 公式 MCP Registry に登録
 
@@ -42,6 +42,10 @@ mcp-publisher publish          # server.json を登録
 ## 5. バージョンを上げるとき
 
 `src/version.ts`・`package.json`・`server.json`（2か所）の version をそろえて上げてから、2〜3 を繰り返します。
+
+## 0.5.1（設立年月・出典と限界・訂正の窓口の説明）
+
+設立年月は登記と照合していないこと、公式サイト・電話・FAX・フォーム・業種は機械で集めた値で誤りがあり得ること、誤りの連絡先を、ツールの説明・一覧の出典の注記・README に書きました（houjin-search#1018 と同じ説明）。ツールの動きと返す列は変わりません。リモート版は main への反映で再デプロイされます。手順は 0.3.0 と同じです。
 
 ## 0.5.0（一覧の列の選択と CSV だけの応答）
 
