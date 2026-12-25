@@ -596,6 +596,16 @@ function resolveFilters(args: FilterArgs): ResolvedFilters {
   };
 }
 
+// REST API（POST /v1/batch/match）の post_code と同じ書式だけを通す。数字以外を全部消してから
+// 桁数を見ると「abc1234567」のような値も7桁として送ってしまうため、書式を先に確かめる。
+// 空文字も API では書式エラーなので、未指定とはみなさない。
+const BATCH_POST_CODE = /^[0-9０-９]{3}[-－‐ー−]?[0-9０-９]{4}$/;
+
+function toBatchPostCode(input: string): string | null {
+  if (!BATCH_POST_CODE.test(input)) return null;
+  return input.normalize("NFKC").replace(/[^0-9]/g, "");
+}
+
 export function createServer(options: ServerOptions): McpServer {
   const { client } = options;
   const batchWaitMs = options.batchWaitMs ?? 45_000;
@@ -910,9 +920,9 @@ export function createServer(options: ServerOptions): McpServer {
               if (!code) return fail(`${i + 1}件目の都道府県「${c.prefecture}」を解釈できませんでした。「東京都」「13」のように指定してください。`);
               row.prefecture_code = code;
             }
-            if (c.post_code) {
-              const pc = c.post_code.normalize("NFKC").replace(/[^0-9]/g, "");
-              if (pc.length !== 7) return fail(`${i + 1}件目の郵便番号「${c.post_code}」は7桁で指定してください（例: 540-0024）。`);
+            if (c.post_code !== undefined) {
+              const pc = toBatchPostCode(c.post_code);
+              if (!pc) return fail(`${i + 1}件目の郵便番号「${c.post_code}」は7桁で指定してください（例: 540-0024）。分からなければ post_code を省いてください。`);
               row.post_code = pc;
             }
             payload.push(row);
