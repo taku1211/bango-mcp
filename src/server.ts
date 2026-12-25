@@ -157,7 +157,14 @@ type ProfileRow = {
   name: string;
   post_code: string | null;
   address: { prefecture: string | null; city: string | null; street: string | null } | null;
-  web: { url: string; status: string; source: string | null; observed_at: string | null } | null;
+  web: {
+    url: string;
+    status: string;
+    source: string | null;
+    observed_at: string | null;
+    // 開けるURLに直した会社だけに入る。source・observed_at は直す前のURLのもの。古い API は項目ごと返さない。
+    url_correction?: UrlCorrection | null;
+  } | null;
   industry: {
     major: string;
     minor: string | null;
@@ -187,6 +194,8 @@ type ProfileRow = {
   insured_employees?: { count: number | null; band: string | null; source: string | null } | null;
 };
 
+type UrlCorrection = { original_url: string; checked_at: string; basis: string; basis_url: string };
+
 type ContactFieldProvenance = { source: string | null; observed_at: string | null; source_url: string | null };
 
 type CompanyRow = ReturnType<typeof toCompanyRow>;
@@ -200,7 +209,13 @@ function toCompanyRow(p: ProfileRow) {
     street: p.address?.street ?? null,
     post_code: p.post_code,
     website: p.web
-      ? { url: p.web.url, status: p.web.status, source: p.web.source, observed_at: p.web.observed_at?.slice(0, 10) ?? null }
+      ? {
+          url: p.web.url,
+          status: p.web.status,
+          source: p.web.source,
+          observed_at: p.web.observed_at?.slice(0, 10) ?? null,
+          ...(p.web.url_correction !== undefined ? { url_correction: p.web.url_correction } : {}),
+        }
       : null,
     industry: p.industry
       ? {
@@ -277,6 +292,19 @@ const LIST_COLUMNS = {
   website_status: { header: "URLの確認状態", get: (r: CompanyRow) => r.website?.status ?? null },
   website_source: { header: "URLの出典", get: (r: CompanyRow) => r.website?.source ?? null },
   website_observed_at: { header: "URLの観測日", get: (r: CompanyRow) => r.website?.observed_at ?? null },
+  website_original_url: {
+    header: "補正前の公式サイトURL",
+    get: (r: CompanyRow) => r.website?.url_correction?.original_url ?? null,
+  },
+  website_correction_checked_at: {
+    header: "補正後のURLの確認日",
+    get: (r: CompanyRow) => r.website?.url_correction?.checked_at.slice(0, 10) ?? null,
+  },
+  website_correction_basis: { header: "補正の根拠", get: (r: CompanyRow) => r.website?.url_correction?.basis ?? null },
+  website_correction_basis_url: {
+    header: "補正の根拠のページ",
+    get: (r: CompanyRow) => r.website?.url_correction?.basis_url ?? null,
+  },
   industry_major: { header: "業種(大分類)", get: (r: CompanyRow) => r.industry?.major ?? null },
   industry_minor: { header: "業種(細分類)", get: (r: CompanyRow) => r.industry?.minor ?? null },
   jsic_code: { header: "日本標準産業分類コード", get: (r: CompanyRow) => r.industry?.jsic_code ?? null },
@@ -319,6 +347,26 @@ function toColumnCsv(rows: CompanyRow[], columns: readonly ListColumn[]): string
   return `${lines.join("\r\n")}\r\n`;
 }
 
+const CORRECTION_COLUMNS: readonly ListColumn[] = [
+  "website_original_url",
+  "website_correction_checked_at",
+  "website_correction_basis",
+  "website_correction_basis_url",
+];
+
+// 補正したURLを、補正の記録が無い形（列を絞った行・CSV）で返すときに、そのことを必ず添える。
+function urlCorrectionNotice(rows: CompanyRow[], columns: readonly ListColumn[] | null, csvOnly: boolean): string | null {
+  const recordShown = columns ? columns.includes("website_original_url") : !csvOnly;
+  if (recordShown || (columns && !columns.includes("website_url"))) return null;
+  const corrected = rows.filter((r) => r.website?.url_correction).map((r) => r.corporate_number);
+  if (corrected.length === 0) return null;
+  return (
+    `公式サイトURLを開けるURLに直した会社が${corrected.length}社あります（法人番号 ${corrected.join("、")}）。` +
+    "website_source・website_observed_at は直す前のURLのものです。" +
+    `直す前のURL・確認日・根拠は columns に ${CORRECTION_COLUMNS.join("、")} を足すと返ります。`
+  );
+}
+
 // 範囲検索（一覧・件数・CSV）が返す法人の範囲。行ごとに存続を確かめ直す呼び出しを防ぐために応答に添える（#951）。
 export const LIST_SCOPE_NOTICE =
   "存続中の法人だけです（閉鎖法人と、国税庁で検索対象除外の法人は含みません）。所在地は国税庁の本店所在地です。" +
@@ -340,10 +388,12 @@ const LIST_TOOL_GUIDE_EN =
 // helpers
 
 // 署名付きのダウンロードリンクに、項目ごとの来歴の6列を足す指定を付ける（署名の対象外の引数）。
-function withContactProvenance(url: string | null, include: boolean): string | null {
-  if (url === null || !include) return url;
+// 補正した公式サイトURLの記録の4列も同じやり方で足す。
+function withExtraColumns(url: string | null, include: { contactProvenance: boolean; urlCorrection: boolean }): string | null {
+  if (url === null || (!include.contactProvenance && !include.urlCorrection)) return url;
   const u = new URL(url);
-  u.searchParams.set("contact_provenance", "1");
+  if (include.contactProvenance) u.searchParams.set("contact_provenance", "1");
+  if (include.urlCorrection) u.searchParams.set("url_correction", "1");
   return u.toString();
 }
 
@@ -423,11 +473,13 @@ export type ServerOptions = {
    * リモートは要求ごとにサーバーを作るので、プロセス全体で1つを渡す。渡さなければこのサーバーの中だけで覚える。
    */
   exportProvenance?: ExportProvenanceStore;
+  /** 同じく、補正した公式サイトURLの記録の4列を頼んだかどうかを覚える入れ物。 */
+  exportUrlCorrection?: ExportProvenanceStore;
 };
 
 const EXPORT_PROVENANCE_LIMIT = 5_000;
 
-// export_id → 来歴の6列を付けるか。古いものから捨てる（覚えきれなくても、poll_arguments で引き継げる）。
+// export_id → 追加の列（来歴の6列、または補正の記録の4列）を付けるか。古いものから捨てる（覚えきれなくても、poll_arguments で引き継げる）。
 export class ExportProvenanceStore {
   private readonly entries = new Map<string, boolean>();
   constructor(private readonly limit = EXPORT_PROVENANCE_LIMIT) {}
@@ -603,6 +655,7 @@ export function createServer(options: ServerOptions): McpServer {
   // CSV の書き出しで来歴の6列を頼んだかどうか（export_id ごと）。再取得で export_id だけが渡されても引き継ぐ。
   // 再起動などで覚えていなくても困らないよう、処理中の応答の poll_arguments にも入れて返す。
   const exportProvenance = options.exportProvenance ?? new ExportProvenanceStore();
+  const exportUrlCorrection = options.exportUrlCorrection ?? new ExportProvenanceStore();
 
   const server = new McpServer(
     { name: "bango-mcp", title: "Bango API（法人番号・インボイス・会社リスト）", version: VERSION },
@@ -1006,7 +1059,8 @@ export function createServer(options: ServerOptions): McpServer {
           .describe(
             "返す列（この順で並べる）。指定すると各行はこの列だけの平らな形になり、CSV もこの列だけになる。省略時は従来どおり全項目。" +
               "例: [\"corporate_number\",\"name\",\"address\",\"website_url\",\"phone\",\"phone_source_url\"]。" +
-              "address は都道府県＋市区町村＋番地（本店所在地）、phone_source_url は電話番号が載っていたページ、website_source はURLを見つけた経路の名前（URLではない）",
+              "address は都道府県＋市区町村＋番地（本店所在地）、phone_source_url は電話番号が載っていたページ、website_source はURLを見つけた経路の名前（URLではない）、" +
+              "website_original_url は開けるURLに直す前の公式サイトURL（直していない会社は空）",
           ),
       },
       annotations: { title: "エリア・業種で会社のリストを作る", ...READ_ONLY },
@@ -1028,6 +1082,7 @@ export function createServer(options: ServerOptions): McpServer {
         const quota = res.meta?.quota?.profile_rows;
         const remaining = quota && !quota.unlimited ? quota.remaining : null;
         const next = res.next_cursor ?? null;
+        const correctionNotice = urlCorrectionNotice(rows, cols, format === "csv_only");
         let hint: string;
         if (rows.length === 0) {
           hint = "該当なし。業種を外す、市区町村を都道府県に広げる、has_website を外す、のいずれかで再検索してください。";
@@ -1044,6 +1099,7 @@ export function createServer(options: ServerOptions): McpServer {
           next_cursor: next,
           remaining_this_month: remaining,
           hint,
+          ...(correctionNotice ? { url_correction_notice: correctionNotice } : {}),
           scope: LIST_SCOPE_NOTICE,
           source_notice: LIST_SOURCE_NOTICE,
         });
@@ -1106,9 +1162,10 @@ export function createServer(options: ServerOptions): McpServer {
         "Use this for more than 100 companies or when the user wants a downloadable CSV / Excel file. For up to 100 companies with chosen columns, prefer bango_list_companies with columns and format csv_only. " +
         "Count first with bango_count_companies; if the user already gave the number of companies, use it as max_rows without asking again. " +
         "Each newly delivered company uses the monthly company quota once per month; companies already delivered this month are free. If the quota runs out midway, the CSV contains what fit. " +
-        "The export runs in the background: if status is still running, call again with exactly the poll_arguments it returns (export_id, plus include_contact_provenance when it was requested); do not resend the filters. " +
+        "The export runs in the background: if status is still running, call again with exactly the poll_arguments it returns (export_id, plus include_contact_provenance / include_url_correction when they were requested); do not resend the filters. " +
         "The CSV includes the phone number and the contact form URL on every plan, including Free; plans differ only in the monthly company quota. " +
         "Set include_contact_provenance to true to add six columns at the end (source and observed date of the phone, fax and contact form, each kept separately); the default columns do not change. " +
+        "Some website URLs were corrected to an address that actually opens; set include_url_correction to true to add four columns at the end (original URL, date checked, basis and basis page). " +
         "When you call again with only export_id, the value given when the export was started is kept. " +
         "The downloaded CSV does not contain the page URL where each phone number was found; if the user needs that for up to 100 companies, use bango_list_companies with columns including phone_source_url and format csv_only instead. " +
         "All exported companies are active (not closed), so do not look them up one by one with bango_get_company to confirm that; use it only for fields the list does not have.",
@@ -1121,6 +1178,10 @@ export function createServer(options: ServerOptions): McpServer {
           .boolean()
           .optional()
           .describe("true なら、CSV の末尾に電話・FAX・フォームそれぞれの出典と観測日の6列を足す（既定の列は変わらない）。export_id だけで取りに来たときは、書き出しを始めたときの指定を引き継ぐ"),
+        include_url_correction: z
+          .boolean()
+          .optional()
+          .describe("true なら、CSV の末尾に、開けるURLに直した公式サイトの直す前のURL・確認日・根拠・根拠のページの4列を足す（既定の列は変わらない）。引き継ぎ方は include_contact_provenance と同じ"),
       },
       annotations: {
         title: "エリア・業種の会社リストをCSVで書き出す",
@@ -1130,7 +1191,7 @@ export function createServer(options: ServerOptions): McpServer {
         openWorldHint: true,
       },
     },
-    async ({ export_id, max_rows, order, include_contact_provenance, ...filters }) =>
+    async ({ export_id, max_rows, order, include_contact_provenance, include_url_correction, ...filters }) =>
       guard(async () => {
         let id = export_id;
         if (!id) {
@@ -1148,6 +1209,8 @@ export function createServer(options: ServerOptions): McpServer {
         // 明示された指定を優先し、なければ書き出しを始めたときの指定を引き継ぐ。
         const includeProvenance = include_contact_provenance ?? exportProvenance.get(id) ?? false;
         exportProvenance.set(id, includeProvenance);
+        const includeCorrection = include_url_correction ?? exportUrlCorrection.get(id) ?? false;
+        exportUrlCorrection.set(id, includeCorrection);
 
         const deadline = Date.now() + batchWaitMs;
         let job: ProfileExport;
@@ -1160,7 +1223,12 @@ export function createServer(options: ServerOptions): McpServer {
               status: job.status,
               rows_so_far: job.row_count,
               contact_provenance_columns: includeProvenance,
-              poll_arguments: includeProvenance ? { export_id: id, include_contact_provenance: true } : { export_id: id },
+              url_correction_columns: includeCorrection,
+              poll_arguments: {
+                export_id: id,
+                ...(includeProvenance ? { include_contact_provenance: true } : {}),
+                ...(includeCorrection ? { include_url_correction: true } : {}),
+              },
               hint: "まだ作成中です。少し待ってから、poll_arguments をそのまま渡してこのツールをもう一度呼んでください（条件を送り直さないでください）。",
             });
           }
@@ -1178,8 +1246,9 @@ export function createServer(options: ServerOptions): McpServer {
           export_id: id,
           status: "succeeded",
           rows: job.row_count,
-          download_url: withContactProvenance(job.download_url, includeProvenance),
+          download_url: withExtraColumns(job.download_url, { contactProvenance: includeProvenance, urlCorrection: includeCorrection }),
           contact_provenance_columns: includeProvenance,
+          url_correction_columns: includeCorrection,
           download_expires_in_hours: job.download_url ? 24 : null,
           contact_detail_included: job.contact_detail_included,
           stopped_by_quota: stoppedByQuota,

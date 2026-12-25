@@ -822,6 +822,89 @@ describe("bango_export_companies_csv", () => {
     expect((withProv.structuredContent as any).contact_provenance_columns).toBe(true);
   });
 
+  describe("official website URL corrected to one that opens", () => {
+    const record = {
+      original_url: "https://example.co.jp/",
+      checked_at: "2026-12-26T04:40:00.000Z",
+      basis: "corporate_number",
+      basis_url: "https://www.example.co.jp/company",
+    };
+    const web = { url: "https://www.example.co.jp/", status: "verified", source: "common_crawl:CC-MAIN-2026-43", observed_at: "2026-10-01T00:00:00.000Z" };
+    const base = { name: "株式会社例", post_code: null, address: null, industry: null };
+    const corrected = { ...base, corporate_number: "1000000000001", web: { ...web, url_correction: record } };
+    const untouched = { ...base, corporate_number: "1000000000002", web: { ...web, url: "https://example.jp/", url_correction: null } };
+    const list = async (rows: unknown[], args: Record<string, unknown>) => {
+      const client = await connect(() => ({ status: 200, body: { object: "list", data: rows, has_more: false, next_cursor: null } }));
+      const res = await client.callTool({ name: "bango_list_companies", arguments: { prefecture: "大阪府", ...args } });
+      expect(res.isError).toBeFalsy();
+      return res.structuredContent as Record<string, any>;
+    };
+
+    it("returns the record next to the URL, and null for a URL that was not corrected", async () => {
+      const out = await list([corrected, untouched], {});
+      expect(out.companies[0].website).toMatchObject({ url: "https://www.example.co.jp/", observed_at: "2026-10-01", url_correction: record });
+      expect(out.companies[1].website.url_correction).toBeNull();
+      expect(out).not.toHaveProperty("url_correction_notice");
+    });
+
+    it("works with an API that does not have the field yet", async () => {
+      const out = await list([{ ...base, corporate_number: "1000000000003", web }], {});
+      expect(out.companies[0].website).not.toHaveProperty("url_correction");
+      const cols = await list([{ ...base, corporate_number: "1000000000003", web }], { columns: ["website_url", "website_original_url"] });
+      expect(cols.companies[0]).toEqual({ website_url: web.url, website_original_url: null });
+    });
+
+    it("can be listed as columns", async () => {
+      const columns = [
+        "website_url", "website_original_url", "website_correction_checked_at", "website_correction_basis", "website_correction_basis_url",
+      ];
+      const out = await list([corrected, untouched], { columns, format: "csv_only" });
+      expect(out.csv.split("\r\n").slice(0, 3)).toEqual([
+        "公式サイトURL,補正前の公式サイトURL,補正後のURLの確認日,補正の根拠,補正の根拠のページ",
+        "https://www.example.co.jp/,https://example.co.jp/,2026-12-26,corporate_number,https://www.example.co.jp/company",
+        "https://example.jp/,,,,",
+      ]);
+      expect(out).not.toHaveProperty("url_correction_notice");
+    });
+
+    it.each([
+      ["columns without the record", { columns: ["name", "website_url"] }],
+      ["the default CSV only", { format: "csv_only" }],
+    ])("says which companies were corrected when the record is not in the answer: %s", async (_label, args) => {
+      const out = await list([corrected, untouched], args);
+      expect(out.url_correction_notice).toContain("1社");
+      expect(out.url_correction_notice).toContain("1000000000001");
+      expect(out.url_correction_notice).not.toContain("1000000000002");
+      expect(await list([untouched], args)).not.toHaveProperty("url_correction_notice");
+    });
+
+    it("adds the four columns to the export link only when asked, and keeps the choice while it runs", async () => {
+      const ID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+      const running = await connect((_url, init) =>
+        init.method === "POST"
+          ? { status: 202, body: env("company_profile_export", job("pending")) }
+          : { status: 200, body: env("company_profile_export", job("running")) },
+      );
+      const first = (
+        await running.callTool({
+          name: "bango_export_companies_csv",
+          arguments: { prefecture: "大阪府", max_rows: 100000, include_url_correction: true },
+        })
+      ).structuredContent as Record<string, any>;
+      expect(first.poll_arguments).toEqual({ export_id: ID, include_url_correction: true });
+
+      const done = await connect(() => ({ status: 200, body: env("company_profile_export", job("succeeded")) }));
+      const linkOf = async (args: Record<string, unknown>) => {
+        const out = (await done.callTool({ name: "bango_export_companies_csv", arguments: args })).structuredContent as Record<string, any>;
+        const q = new URL(out.download_url).searchParams;
+        return { flag: out.url_correction_columns, correction: q.get("url_correction"), provenance: q.get("contact_provenance"), signature: q.get("signature") };
+      };
+      expect(await linkOf(first.poll_arguments)).toEqual({ flag: true, correction: "1", provenance: null, signature: "x" });
+      expect(await linkOf({ export_id: ID })).toEqual({ flag: true, correction: "1", provenance: null, signature: "x" });
+      expect(await linkOf({ export_id: ID, include_url_correction: false })).toEqual({ flag: false, correction: null, provenance: null, signature: "x" });
+    });
+  });
+
   it("returns the export id while it is still running, and resumes with only that id", async () => {
     const calls: Array<{ url: URL; init: RequestInit }> = [];
     const running = await connect(
