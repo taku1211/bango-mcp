@@ -29,7 +29,7 @@ AI    ：bango_export_companies_csv でCSVを作り、24時間有効なダウン
 | `bango_match_companies` | 会社名の一覧（最大50件）に法人番号をまとめて付ける（名寄せ） | 名寄せ 1件につき1行 |
 | `bango_count_companies` | 都道府県・市区町村・郵便番号と業種に合う会社の数と内訳（サイト・電話・フォームの有無、業種別）を数える | なし（無料） |
 | `bango_list_companies` | 同じ条件で会社のリストを見る。公式サイト・電話・フォーム・FAXの有無、従業員数、設立年月、最終確認日で絞り込み、社名順・設立が新しい順・従業員が多い順などで並べ替え可。CSVでも返せる。`columns` で必要な列だけ、`format: "csv_only"` でCSV文字列だけを返せる（下の「100社くらいの表を1回で作る」） | 返した社数（エリア・業種リストの月間社数枠） |
-| `bango_export_companies_csv` | 同じ条件で最大10万社をCSVにして、ダウンロードリンク（24時間有効）を返す。`include_contact_provenance: true` で電話・FAX・フォームそれぞれの出典と観測日の6列を末尾に足す（作成中で `export_id` から取りに来るときも引き継ぐ。応答の `poll_arguments` をそのまま渡す） | 書き出した社数（同じ月に同じ会社は1回だけ） |
+| `bango_export_companies_csv` | 同じ条件で最大10万社をCSVにして、ダウンロードリンク（24時間有効）を返す。`include_contact_provenance: true` で電話・FAX・フォームそれぞれの出典と観測日の6列を末尾に足す（作成中で `export_id` から取りに来るときも引き継ぐ。応答の `poll_arguments` をそのまま渡す）。`include_url_correction: true` で、開けるURLに直した公式サイトの直す前のURL・確認日・根拠・根拠のページの4列を足す | 書き出した社数（同じ月に同じ会社は1回だけ） |
 
 - 「株式会社／㈱」「全角／半角」「ハイフン入りの番号」などは自動で吸収します。
 - 候補が複数あるときは、AI が勝手に1社に決めずにあなたへ確認するよう設計しています。
@@ -63,8 +63,9 @@ AI    ：bango_export_companies_csv でCSVを作り、24時間有効なダウン
 ```
 
 - `columns` を付けると、各行はその列だけになります（省略時は従来どおり全項目）。`format: "csv_only"` は行のオブジェクトを返さず、その列だけのCSV文字列を返すので、AI が読み込む量がいちばん少なくなります。
-- 選べる列: `corporate_number` `name` `address`（都道府県＋市区町村＋番地） `prefecture` `city` `street` `post_code` `website_url` `website_status` `website_source` `website_observed_at` `industry_major` `industry_minor` `jsic_code` `jsic_name` `phone` `phone_source_url` `phone_source` `phone_observed_at` `contact_form_url` `fax` `fax_source_url` `contact_source` `contact_observed_at` `established_year_month` `insured_employees`
+- 選べる列: `corporate_number` `name` `address`（都道府県＋市区町村＋番地） `prefecture` `city` `street` `post_code` `website_url` `website_status` `website_source` `website_observed_at` `website_original_url` `website_correction_checked_at` `website_correction_basis` `website_correction_basis_url` `industry_major` `industry_minor` `jsic_code` `jsic_name` `phone` `phone_source_url` `phone_source` `phone_observed_at` `contact_form_url` `fax` `fax_source_url` `contact_source` `contact_observed_at` `established_year_month` `insured_employees`
 - `phone_source_url` は電話番号が載っていたページのURLです。`website_source` はURLを見つけた経路の名前で、URLではありません。分からない値は推して埋めず、空（null）にします。
+- 公式サイトURLは、見つけたときのままでは開けない会社だけ、確かめて開けるURL（`www.` を付けたURLなど）に直して返すことがあります。その会社は `website.url_correction` に、直す前のURL（`original_url`）・確認日時（`checked_at`）・根拠（`basis`）・根拠のページ（`basis_url`）が入ります。直していない会社は `null` です。`source` と `observed_at` は直す前のURLのものです。
 - 社数枠の使い方は列を絞っても変わりません（返した社数だけ）。100社を超えるときは `next_cursor` で続きを取るか、`bango_export_companies_csv` を使ってください（ダウンロードするCSVには電話番号の掲載ページの列はありません）。
 
 ## はじめかた
